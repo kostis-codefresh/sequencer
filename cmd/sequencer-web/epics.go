@@ -207,3 +207,51 @@ func withEpics(epics epicStore, next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+// epicsSection fills data with every epic, for the list page, or
+// with why they cannot be shown.
+func epicsSection(r *http.Request, epics epicStore, data *pageData) {
+	if epics == nil {
+		data.Error = "Epics need a database (DATABASE_URL is not set)."
+		return
+	}
+	list, err := epics.list(r.Context())
+	if err != nil {
+		log.Printf("listing epics: %v", err)
+		data.Error = "Could not load epics, try again."
+		return
+	}
+	data.Epics = list
+}
+
+// registerEpicPages adds the page showing one epic, /epics/{id}.
+// page returns the data every page gets; execute renders a template.
+func registerEpicPages(mux *http.ServeMux, epics epicStore,
+	page func(r *http.Request, name string) pageData, execute func(http.ResponseWriter, string, pageData),
+) {
+	mux.HandleFunc("GET /epics/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if epics == nil {
+			http.Error(w, "Epics need a database (DATABASE_URL is not set).", http.StatusServiceUnavailable)
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		d, err := epics.get(r.Context(), id)
+		switch {
+		case errors.Is(err, errEpicNotFound):
+			http.NotFound(w, r)
+		case err != nil:
+			log.Printf("getting an epic: %v", err)
+			http.Error(w, "Could not load the epic, try again.", http.StatusInternalServerError)
+		default:
+			// The list page's name keeps "Epics" highlighted in the sidebar.
+			data := page(r, "epics.html")
+			data.Epic = &d
+			data.Content = renderMarkdown(d.Content)
+			execute(w, "epic.tmpl", data)
+		}
+	})
+}

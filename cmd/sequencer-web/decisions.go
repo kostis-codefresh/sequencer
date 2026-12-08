@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
+	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,4 +119,52 @@ func (s pgDecisionStore) remove(ctx context.Context, userID, id int64) error {
 		return errNotDecisionOwner
 	}
 	return errDecisionNotFound
+}
+
+// decisionsSection fills data with every decision, for the list page, or
+// with why they cannot be shown.
+func decisionsSection(r *http.Request, decisions decisionStore, data *pageData) {
+	if decisions == nil {
+		data.Error = "Decisions need a database (DATABASE_URL is not set)."
+		return
+	}
+	list, err := decisions.list(r.Context())
+	if err != nil {
+		log.Printf("listing decisions: %v", err)
+		data.Error = "Could not load decisions, try again."
+		return
+	}
+	data.Decisions = list
+}
+
+// registerDecisionPages adds the page showing one decision, /decisions/{id}.
+// page returns the data every page gets; execute renders a template.
+func registerDecisionPages(mux *http.ServeMux, decisions decisionStore,
+	page func(r *http.Request, name string) pageData, execute func(http.ResponseWriter, string, pageData),
+) {
+	mux.HandleFunc("GET /decisions/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if decisions == nil {
+			http.Error(w, "Decisions need a database (DATABASE_URL is not set).", http.StatusServiceUnavailable)
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		d, err := decisions.get(r.Context(), id)
+		switch {
+		case errors.Is(err, errDecisionNotFound):
+			http.NotFound(w, r)
+		case err != nil:
+			log.Printf("getting a decision: %v", err)
+			http.Error(w, "Could not load the decision, try again.", http.StatusInternalServerError)
+		default:
+			// The list page's name keeps "Decisions" highlighted in the sidebar.
+			data := page(r, "decisions.html")
+			data.Decision = &d
+			data.Content = renderMarkdown(d.Content)
+			execute(w, "decision.tmpl", data)
+		}
+	})
 }

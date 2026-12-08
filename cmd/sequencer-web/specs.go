@@ -207,3 +207,51 @@ func withSpecs(specs specStore, next http.HandlerFunc) http.HandlerFunc {
 		next(w, r)
 	}
 }
+
+// specsSection fills data with every spec, for the list page, or
+// with why they cannot be shown.
+func specsSection(r *http.Request, specs specStore, data *pageData) {
+	if specs == nil {
+		data.Error = "Specs need a database (DATABASE_URL is not set)."
+		return
+	}
+	list, err := specs.list(r.Context())
+	if err != nil {
+		log.Printf("listing specs: %v", err)
+		data.Error = "Could not load specs, try again."
+		return
+	}
+	data.Specs = list
+}
+
+// registerSpecPages adds the page showing one spec, /specs/{id}.
+// page returns the data every page gets; execute renders a template.
+func registerSpecPages(mux *http.ServeMux, specs specStore,
+	page func(r *http.Request, name string) pageData, execute func(http.ResponseWriter, string, pageData),
+) {
+	mux.HandleFunc("GET /specs/{id}", func(w http.ResponseWriter, r *http.Request) {
+		if specs == nil {
+			http.Error(w, "Specs need a database (DATABASE_URL is not set).", http.StatusServiceUnavailable)
+			return
+		}
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		d, err := specs.get(r.Context(), id)
+		switch {
+		case errors.Is(err, errSpecNotFound):
+			http.NotFound(w, r)
+		case err != nil:
+			log.Printf("getting a spec: %v", err)
+			http.Error(w, "Could not load the spec, try again.", http.StatusInternalServerError)
+		default:
+			// The list page's name keeps "Specs" highlighted in the sidebar.
+			data := page(r, "specs.html")
+			data.Spec = &d
+			data.Content = renderMarkdown(d.Content)
+			execute(w, "spec.tmpl", data)
+		}
+	})
+}

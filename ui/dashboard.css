@@ -266,3 +266,90 @@ button.github-button {
 .nav-user {
     font-size: 0.875rem;
 }
+
+/* List rows that open an item: the title's stretched-link covers the row. */
+.gcp-table tr.row-link {
+    position: relative;
+}
+
+.gcp-table tr.row-link:hover td {
+    background-color: #f8f9fa;
+}
+
+/* Rendered markdown of decisions, specs and epics. */
+.markdown-body {
+    font-size: 15px;
+    line-height: 1.6;
+    color: #3c4043;
+    overflow-wrap: break-word;
+}
+
+.markdown-body > :first-child {
+    margin-top: 0;
+}
+
+.markdown-body > :last-child {
+    margin-bottom: 0;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+    margin: 1.5em 0 0.6em;
+    font-weight: 500;
+    color: #202124;
+}
+
+.markdown-body h1 { font-size: 1.6rem; padding-bottom: 0.3em; border-bottom: 1px solid #dadce0; }
+.markdown-body h2 { font-size: 1.35rem; padding-bottom: 0.3em; border-bottom: 1px solid #f1f3f4; }
+.markdown-body h3 { font-size: 1.15rem; }
+.markdown-body h4 { font-size: 1rem; }
+
+.markdown-body code {
+    padding: 0.15em 0.35em;
+    font-size: 0.875em;
+    color: #202124;
+    background-color: #f1f3f4;
+    border-radius: 4px;
+}
+
+.markdown-body pre {
+    padding: 12px 16px;
+    background-color: #f8f9fa;
+    border: 1px solid #dadce0;
+    border-radius: 6px;
+    overflow-x: auto;
+}
+
+.markdown-body pre code {
+    padding: 0;
+    background: none;
+}
+
+.markdown-body blockquote {
+    margin: 0 0 1rem;
+    padding: 0 1em;
+    color: #5f6368;
+    border-left: 4px solid #dadce0;
+}
+
+.markdown-body table {
+    margin-bottom: 1rem;
+    border-collapse: collapse;
+}
+
+.markdown-body th,
+.markdown-body td {
+    padding: 6px 12px;
+    border: 1px solid #dadce0;
+}
+
+.markdown-body th {
+    background-color: #f8f9fa;
+    font-weight: 500;
+}
+
+.markdown-body img {
+    max-width: 100%;
+}

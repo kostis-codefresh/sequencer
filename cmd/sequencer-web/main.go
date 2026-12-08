@@ -31,6 +31,15 @@ type pageData struct {
 	Error   string
 	// User is the logged-in GitHub login, or "". The navbar shows Login without it.
 	User string
+	// The list pages' items.
+	Decisions []decision
+	Specs     []spec
+	Epics     []epic
+	// The item a detail page shows, and its markdown rendered.
+	Decision *decision
+	Spec     *spec
+	Epic     *epic
+	Content  template.HTML
 }
 
 // healthStatus is the /health body. Besides liveness it says which OAuth
@@ -97,21 +106,32 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStor
 			data.Keys = list
 		}
 	}
+	// page returns the data every page gets.
+	page := func(r *http.Request, name string) pageData {
+		return pageData{
+			Version: version,
+			Page:    name,
+			Tasks:   tasks.list(),
+			User:    auth.current(r),
+		}
+	}
 	render := func(w http.ResponseWriter, r *http.Request, name string) {
 		// login.html is served only by GET /login, which fills in its data.
 		if !strings.HasSuffix(name, ".html") || name == "login.html" || tmpl.Lookup(name) == nil {
 			http.NotFound(w, r)
 			return
 		}
-		data := pageData{
-			Version: version,
-			Page:    name,
-			Tasks:   tasks.list(),
-			User:    auth.current(r),
-		}
-		// Only the settings page shows keys; public pages never get them.
-		if name == "api-keys.html" {
+		data := page(r, name)
+		switch name {
+		case "api-keys.html":
+			// Only the settings page shows keys; public pages never get them.
 			keysSection(r, &data)
+		case "decisions.html":
+			decisionsSection(r, decisions, &data)
+		case "specs.html":
+			specsSection(r, specs, &data)
+		case "epics.html":
+			epicsSection(r, epics, &data)
 		}
 		execute(w, name, data)
 	}
@@ -145,6 +165,9 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStor
 	mux.HandleFunc("GET /{page}", func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, r.PathValue("page"))
 	})
+	registerDecisionPages(mux, decisions, page, execute)
+	registerSpecPages(mux, specs, page, execute)
+	registerEpicPages(mux, epics, page, execute)
 	mux.HandleFunc("GET /api-keys.html", keysRoute(func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, "api-keys.html")
 	}))

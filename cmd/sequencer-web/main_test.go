@@ -23,7 +23,7 @@ func get(t *testing.T, h http.Handler, path string) *httptest.ResponseRecorder {
 
 func TestPagesRender(t *testing.T) {
 	h := loggedInHandler(t)
-	for _, path := range []string{"/", "/tasks.html", "/blueprints.html"} {
+	for _, path := range []string{"/", "/tasks.html", "/blueprints.html", "/decisions.html", "/specs.html", "/epics.html"} {
 		rec := get(t, h, path)
 		require.Equal(t, http.StatusOK, rec.Code, path)
 		assert.NotContains(t, rec.Body.String(), "{{", path)
@@ -39,6 +39,9 @@ func TestSidebarActiveLink(t *testing.T) {
 		"/agents.html":       "agents.html",
 		"/blueprints.html":   "blueprints.html",
 		"/api-keys.html":     "api-keys.html",
+		"/decisions.html":    "decisions.html",
+		"/specs.html":        "specs.html",
+		"/epics.html":        "epics.html",
 	}
 	for path, page := range pages {
 		rec := get(t, h, path)
