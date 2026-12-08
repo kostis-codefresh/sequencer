@@ -1,0 +1,51 @@
+# Local development.
+#   docker compose up -d --wait postgres      only the database (make db-up)
+#   docker compose --profile app up --build   database, migrations and app (make dev-up)
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: sequencer
+      POSTGRES_PASSWORD: sequencer
+      POSTGRES_DB: sequencer
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sequencer -d sequencer"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+
+  # Applies migrations/ once and exits. Keep the version in sync with GOOSE in the Makefile.
+  migrate:
+    image: ghcr.io/pressly/goose:v3.30.2
+    profiles: [app]
+    environment:
+      GOOSE_DRIVER: postgres
+      GOOSE_DBSTRING: postgres://sequencer:sequencer@postgres:5432/sequencer?sslmode=disable
+      GOOSE_MIGRATION_DIR: /migrations
+    command: ["up"]
+    volumes:
+      - ./migrations:/migrations:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  app:
+    build: .
+    profiles: [app]
+    ports:
+      - "8080:8080"
+    environment:
+      DATABASE_URL: postgres://sequencer:sequencer@postgres:5432/sequencer?sslmode=disable
+      GITHUB_AUTH: ${GITHUB_AUTH:-false}
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

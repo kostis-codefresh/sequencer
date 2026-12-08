@@ -40,3 +40,43 @@ coverage:
 clean:
 	rm -rf $(DIST_DIR)
 	rm -rf coverage.out coverage.html
+
+# Database. DATABASE_URL defaults to the compose Postgres; override it for a
+# remote one, e.g. make db-migrate-up DATABASE_URL='postgres://...?sslmode=require'
+DATABASE_URL ?= postgres://sequencer:sequencer@localhost:5432/sequencer?sslmode=disable
+# Keep the version in sync with the goose image in compose.yaml.
+GOOSE := go run github.com/pressly/goose/v3/cmd/goose@v3.30.2
+
+.PHONY: db-up
+db-up:
+	docker compose up -d --wait postgres
+
+.PHONY: db-down
+db-down:
+	docker compose --profile app down
+
+.PHONY: dev-up
+dev-up:
+	docker compose --profile app up --build
+
+.PHONY: dev-down
+dev-down:
+	docker compose --profile app down
+
+# The commands are not echoed because DATABASE_URL holds the password.
+.PHONY: db-migrate-up
+db-migrate-up:
+	@$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" up
+
+.PHONY: db-migrate-down
+db-migrate-down:
+	@$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" down
+
+.PHONY: db-migrate-status
+db-migrate-status:
+	@$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" status
+
+.PHONY: db-migrate-create
+db-migrate-create:
+	@test -n "$(MIGRATION)" || (echo "usage: make db-migrate-create MIGRATION=add_something" && exit 1)
+	$(GOOSE) -dir migrations -s create $(MIGRATION) sql

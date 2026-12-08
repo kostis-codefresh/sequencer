@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -40,10 +41,23 @@ type healthStatus struct {
 	GitHubAuth            bool     `json:"github_auth"`
 }
 
+// probeStatus is the /livez and /readyz body.
+type probeStatus struct {
+	Status   string `json:"status"`
+	Database string `json:"database,omitempty"`
+}
+
+func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 // newHandler serves the dashboard. The API keys page and its endpoints need a
 // GitHub login; without the OAuth settings in cfg nobody can log in, so they
-// are unreachable, unless cfg.AuthDisabled opens them to everyone.
-func newHandler(cfg authConfig) http.Handler {
+// are unreachable, unless cfg.AuthDisabled opens them to everyone. db is nil
+// when DATABASE_URL is not set; /readyz then reports the database as down.
+func newHandler(cfg authConfig, db pinger) http.Handler {
 	tmpl := template.Must(template.ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	keys := newKeyStore()
@@ -114,6 +128,27 @@ func newHandler(cfg authConfig) http.Handler {
 			GitHubAuth:            !cfg.AuthDisabled,
 		})
 	})
+	// Liveness: up whenever the process serves requests, even with the
+	// database down, so a DB outage does not get the app restarted.
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		writeProbe(w, http.StatusOK, probeStatus{Status: "up"})
+	})
+	// Readiness: up only when the database answers. The error goes to the
+	// log, not the public response, so it cannot leak host names.
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if db == nil {
+			writeProbe(w, http.StatusServiceUnavailable, probeStatus{Status: "down", Database: "not configured"})
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			log.Printf("readiness: database ping: %v", err)
+			writeProbe(w, http.StatusServiceUnavailable, probeStatus{Status: "down", Database: "down"})
+			return
+		}
+		writeProbe(w, http.StatusOK, probeStatus{Status: "up", Database: "up"})
+	})
 	mux.HandleFunc("GET /debug", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		for _, row := range sysInfo() {
@@ -162,9 +197,32 @@ func main() {
 	log.Printf("GitHub OAuth callback URL: %s/callback", cfg.BaseURL)
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           newHandler(cfg),
+		Handler:           newHandler(cfg, dbFromEnv()),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("listening on %s", srv.Addr)
 	log.Fatal(srv.ListenAndServe())
+}
+
+// dbFromEnv opens the pool for DATABASE_URL, or returns nil when it is unset.
+// A database that is down is only logged: the app starts anyway and /readyz
+// reports it.
+func dbFromEnv() pinger {
+	url := os.Getenv("DATABASE_URL")
+	if url == "" {
+		log.Print("DATABASE_URL not set: /readyz reports the database as not configured")
+		return nil
+	}
+	pool, err := openDB(url)
+	if err != nil {
+		log.Fatalf("DATABASE_URL: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := pool.Ping(ctx); err != nil {
+		log.Printf("database not reachable yet, starting anyway: %v", err)
+	} else {
+		log.Print("database connected")
+	}
+	return pool
 }

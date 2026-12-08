@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -177,8 +179,41 @@ func TestHealth(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := get(t, newHandler(tc.cfg), "/health")
+			rec := get(t, newHandler(tc.cfg, nil), "/health")
 			require.Equal(t, http.StatusOK, rec.Code)
+			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+			assert.JSONEq(t, tc.want, rec.Body.String())
+		})
+	}
+}
+
+func TestLivez(t *testing.T) {
+	// Up even without a database.
+	rec := get(t, newHandler(testAuthConfig, nil), "/livez")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
+	assert.JSONEq(t, `{"status":"up"}`, rec.Body.String())
+}
+
+type fakeDB struct{ err error }
+
+func (f fakeDB) Ping(context.Context) error { return f.err }
+
+func TestReadyz(t *testing.T) {
+	testCases := []struct {
+		name     string
+		db       pinger
+		wantCode int
+		want     string
+	}{
+		{"not configured", nil, http.StatusServiceUnavailable, `{"status":"down","database":"not configured"}`},
+		{"database up", fakeDB{}, http.StatusOK, `{"status":"up","database":"up"}`},
+		{"database down", fakeDB{err: errors.New("connection refused")}, http.StatusServiceUnavailable, `{"status":"down","database":"down"}`},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := get(t, newHandler(testAuthConfig, tc.db), "/readyz")
+			require.Equal(t, tc.wantCode, rec.Code)
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tc.want, rec.Body.String())
 		})
