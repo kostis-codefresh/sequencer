@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"regexp"
 	"runtime"
 	"strings"
 	"testing"
@@ -104,28 +103,50 @@ func createKey(t *testing.T, h http.Handler, name string) string {
 func TestCreateAPIKey(t *testing.T) {
 	h := loggedInHandler(t)
 	body := createKey(t, h, "ci-bot")
+	key := keyValue.FindString(body)
+	require.NotEmpty(t, key, "the new key should be shown once")
 	assert.Contains(t, body, "<td>ci-bot</td>")
-	assert.Contains(t, body, "<code>sk_")
+	assert.Contains(t, body, "<code>"+key[:8]+"…</code>", "the list should show only the prefix")
+	assert.Contains(t, body, "won't be shown again")
 	assert.NotContains(t, body, "alert-danger")
 
 	page := get(t, h, "/api-keys.html").Body.String()
 	assert.Contains(t, page, "<td>ci-bot</td>")
+	assert.Contains(t, page, key[:8]+"…")
+	assert.NotContains(t, page, key, "the full key should never be shown again")
 	assert.Contains(t, page, "htmx.min.js")
+
+	other := createKey(t, h, "deployer")
+	assert.NotContains(t, other, key, "creating another key should not show the first one")
 }
 
 // TestKeysOnlyOnSettingsPage guards against a public template (or the shared
 // sidebar partial) printing keys: render passes them only to api-keys.html.
 func TestKeysOnlyOnSettingsPage(t *testing.T) {
 	h := loggedInHandler(t)
-	key := regexp.MustCompile(`sk_[0-9a-f]+`).FindString(createKey(t, h, "ci-bot"))
+	key := keyValue.FindString(createKey(t, h, "ci-bot"))
 	require.NotEmpty(t, key)
 
 	for _, path := range []string{"/", "/tasks.html", "/environments.html", "/agents.html", "/blueprints.html"} {
 		rec := get(t, h, path)
 		require.Equal(t, http.StatusOK, rec.Code, path)
-		assert.NotContains(t, rec.Body.String(), "sk_", path)
+		assert.NotContains(t, rec.Body.String(), "seq_", path)
 	}
-	assert.Contains(t, get(t, h, "/api-keys.html").Body.String(), key)
+	assert.Contains(t, get(t, h, "/api-keys.html").Body.String(), key[:8])
+}
+
+func TestAPIKeysAreNotCached(t *testing.T) {
+	h := loggedInHandler(t)
+	assert.Equal(t, "no-store", get(t, h, "/api-keys.html").Header().Get("Cache-Control"), "page")
+	for _, method := range []string{http.MethodPost, http.MethodDelete} {
+		req := httptest.NewRequest(method, "/api-keys", strings.NewReader("name=ci"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"), method)
+	}
+	// Public pages keep their normal caching.
+	assert.Empty(t, get(t, h, "/").Header().Get("Cache-Control"))
 }
 
 func TestCreateAPIKeyValidation(t *testing.T) {
@@ -179,7 +200,7 @@ func TestHealth(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := get(t, newHandler(tc.cfg, nil), "/health")
+			rec := get(t, newHandler(tc.cfg, nil, nil), "/health")
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tc.want, rec.Body.String())
@@ -189,7 +210,7 @@ func TestHealth(t *testing.T) {
 
 func TestLivez(t *testing.T) {
 	// Up even without a database.
-	rec := get(t, newHandler(testAuthConfig, nil), "/livez")
+	rec := get(t, newHandler(testAuthConfig, nil, nil), "/livez")
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.JSONEq(t, `{"status":"up"}`, rec.Body.String())
@@ -212,7 +233,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := get(t, newHandler(testAuthConfig, tc.db), "/readyz")
+			rec := get(t, newHandler(testAuthConfig, tc.db, nil), "/readyz")
 			require.Equal(t, tc.wantCode, rec.Code)
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tc.want, rec.Body.String())

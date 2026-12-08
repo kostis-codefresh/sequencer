@@ -14,7 +14,7 @@ never migrates the schema itself.
 
 | Setting | Purpose |
 |---|---|
-| `DATABASE_URL` | Postgres URL, e.g. `postgres://user:pass@host:5432/sequencer?sslmode=require` |
+| `DATABASE_URL` | Postgres URL, e.g. `postgres://user:pass@host:5432/sequencer?sslmode=require`. API keys are stored there, so without it no key can be created or used |
 | `PORT` | HTTP port (default `8080`) |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app used for login |
 | `APP_BASE_URL` | Public URL of the app (default `http://localhost:8080`); the OAuth callback is `APP_BASE_URL/callback` |

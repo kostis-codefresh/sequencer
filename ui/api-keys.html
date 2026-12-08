@@ -62,6 +62,7 @@
             </div>
             <form class="p-3" hx-post="/api-keys" hx-target="#api-keys" hx-swap="outerHTML">
                 {{if .Error}}<div class="alert alert-danger py-2 small">{{.Error}}</div>{{end}}
+                {{if .NewKey}}<div class="alert alert-success py-2 small">New API key: <code>{{.NewKey}}</code><br>Copy it now: it won't be shown again.</div>{{end}}
                 <div class="d-flex gap-2">
                     <input type="text" name="name" class="form-control" placeholder="Name of key" value="{{.KeyName}}" required>
                     <button type="submit" class="btn btn-primary">Create</button>
@@ -88,7 +89,7 @@
                         {{range .Keys}}
                         <tr>
                             <td>{{.Name}}</td>
-                            <td><code>{{.Value}}</code></td>
+                            <td><code>{{.Prefix}}…</code></td>
                             <td>{{.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</td>
                             <td class="text-end">
                                 <button class="btn btn-sm btn-outline-danger" hx-delete="/api-keys?name={{urlquery .Name}}" hx-target="#api-keys" hx-swap="outerHTML" hx-confirm="Delete API key {{.Name}}?">Delete</button>

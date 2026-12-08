@@ -163,13 +163,24 @@ func (a *githubAuth) register(mux *http.ServeMux) {
 
 // current is the logged-in user's GitHub login, or "".
 func (a *githubAuth) current(r *http.Request) string {
+	_, login := a.currentUser(r)
+	return login
+}
+
+// currentUser is the logged-in user's GitHub numeric ID and login, or 0 and "".
+// A session from before the ID was stored counts as logged out.
+func (a *githubAuth) currentUser(r *http.Request) (int64, string) {
 	if a == nil {
-		return ""
+		return 0, ""
 	}
 	// An undecodable cookie (an old key, tampering) is just a new session.
 	session, _ := a.store.Get(r, sessionName)
+	id, _ := session.Values["user_id"].(int64)
 	login, _ := session.Values["username"].(string)
-	return login
+	if id == 0 || login == "" {
+		return 0, ""
+	}
+	return id, login
 }
 
 // requireLogin lets only logged-in users through to next. Anyone else is sent
@@ -268,21 +279,22 @@ func (a *githubAuth) handleCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	username, err := a.getUsername(client)
+	user, err := a.getUser(client)
 	if err != nil {
 		fail(http.StatusBadGateway, "Failed to fetch GitHub username: "+err.Error())
 		return
 	}
 
 	// The token is kept because Logout needs it to revoke the grant.
-	session.Values["username"] = username
+	session.Values["user_id"] = user.ID
+	session.Values["username"] = user.Login
 	session.Values["token"] = token.AccessToken
 	if err := session.Save(r, w); err != nil {
 		log.Printf("saving the session: %v", err)
 		http.Error(w, "Failed to save session", http.StatusInternalServerError)
 		return
 	}
-	log.Printf("%s logged in", username)
+	log.Printf("%s logged in", user.Login)
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
@@ -334,6 +346,7 @@ func (a *githubAuth) revokeGrant(ctx context.Context, token string) error {
 // --- Helper Functions to call GitHub API ---
 
 type githubUser struct {
+	ID    int64  `json:"id"`
 	Login string `json:"login"`
 }
 
@@ -375,10 +388,13 @@ func (a *githubAuth) getVerifiedEmails(client *http.Client) ([]string, error) {
 	return verified, nil
 }
 
-func (a *githubAuth) getUsername(client *http.Client) (string, error) {
+func (a *githubAuth) getUser(client *http.Client) (githubUser, error) {
 	var u githubUser
 	if err := a.getJSON(client, "/user", &u); err != nil {
-		return "", err
+		return githubUser{}, err
 	}
-	return u.Login, nil
+	if u.ID == 0 || u.Login == "" {
+		return githubUser{}, fmt.Errorf("GitHub returned no user ID or login")
+	}
+	return u, nil
 }

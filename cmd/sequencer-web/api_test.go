@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-var keyValue = regexp.MustCompile(`sk_[0-9a-f]{32}`)
+var keyValue = regexp.MustCompile(`seq_[0-9a-f]{32}`)
 
 // newKey creates an API key through the UI endpoint and returns its value.
 func newKey(t *testing.T, h http.Handler, name string) string {
@@ -53,7 +53,7 @@ func TestAPIRequiresKey(t *testing.T) {
 	key := newKey(t, h, "ci")
 
 	assertUnauthorized(t, apiCall(t, h, http.MethodGet, "/api/tasks", "", ""))
-	assertUnauthorized(t, apiCall(t, h, http.MethodGet, "/api/tasks", "sk_wrong", ""))
+	assertUnauthorized(t, apiCall(t, h, http.MethodGet, "/api/tasks", "seq_wrong", ""))
 	assertUnauthorized(t, apiCall(t, h, http.MethodGet, "/api/tasks?api_key="+key, "", ""))
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/tasks", "", `{"name":"a","user":"b"}`))
 	assertUnauthorized(t, apiCall(t, h, http.MethodGet, "/api/unknown", "", ""))

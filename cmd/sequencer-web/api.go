@@ -14,11 +14,25 @@ const maxBodyBytes = 1 << 20
 
 // requireAPIKey rejects requests without a valid "Authorization: Bearer <key>" header.
 // Every failure gets the same response so callers cannot tell which part was wrong.
-func requireAPIKey(keys *keyStore, next http.Handler) http.Handler {
+// Without a key store (no database) every request gets a 503.
+func requireAPIKey(keys keyStore, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if keys == nil {
+			writeError(w, http.StatusServiceUnavailable, "API keys need a database")
+			return
+		}
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		if !strings.EqualFold(scheme, "Bearer") || !keys.valid(token) {
+		ok := false
+		if strings.EqualFold(scheme, "Bearer") {
+			var err error
+			if ok, err = keys.valid(r.Context(), token); err != nil {
+				log.Printf("checking an API key: %v", err)
+				writeError(w, http.StatusServiceUnavailable, "cannot check the API key, try again")
+				return
+			}
+		}
+		if !ok {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sequencer"`)
 			writeError(w, http.StatusUnauthorized, "invalid or missing API key")
 			return
