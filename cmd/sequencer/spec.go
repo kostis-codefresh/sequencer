@@ -1,0 +1,139 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// specDoc is a spec as the server's API returns it.
+type specDoc struct {
+	ID        int64     `json:"id"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Author    string    `json:"author"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func newSpecCmd(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "spec",
+		Aliases: []string{"specs"},
+		Short:   "Manage specs (markdown documents shared by all users)",
+	}
+	cmd.AddCommand(
+		newSpecListCmd(opts),
+		newSpecGetCmd(opts),
+		newSpecCreateCmd(opts),
+		newSpecDeleteCmd(opts),
+	)
+	return cmd
+}
+
+func newSpecListCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List every spec, newest first",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp struct{ Specs []specDoc }
+			if err := newAPIClient(opts).do(http.MethodGet, "/api/specs", nil, &resp); err != nil {
+				return err
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tTITLE\tAUTHOR\tCREATED")
+			for _, d := range resp.Specs {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", d.ID, d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime))
+			}
+			return w.Flush()
+		},
+	}
+}
+
+func newSpecGetCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <id>",
+		Short: "Show a spec",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := specID(args[0])
+			if err != nil {
+				return err
+			}
+			var d specDoc
+			if err := newAPIClient(opts).do(http.MethodGet, "/api/specs/"+id, nil, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nAuthor:  %s\nCreated: %s\n\n%s\n",
+				d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime), d.Content)
+			return err
+		},
+	}
+}
+
+func newSpecCreateCmd(opts *options) *cobra.Command {
+	var title, file string
+	cmd := &cobra.Command{
+		Use:   "create --title TITLE [-f FILE]",
+		Short: "Create a spec from a markdown file, or from stdin",
+		Example: `  sequencer spec create --title "Use Postgres" -f spec-001.md
+  cat spec-001.md | sequencer spec create --title "Use Postgres"`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			content, err := readContent(cmd.InOrStdin(), file)
+			if err != nil {
+				return err
+			}
+			var d specDoc
+			body := map[string]string{"title": title, "content": content}
+			if err := newAPIClient(opts).do(http.MethodPost, "/api/specs", body, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "spec %d created\n", d.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "title of the spec (required)")
+	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the spec's content; "-" or omitted reads stdin`)
+	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newSpecDeleteCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:     "delete <id>",
+		Aliases: []string{"rm"},
+		Short:   "Delete a spec you created",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			id, err := specID(args[0])
+			if err != nil {
+				return err
+			}
+			if err := newAPIClient(opts).do(http.MethodDelete, "/api/specs/"+id, nil, nil); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "spec %s deleted\n", id)
+			return err
+		},
+	}
+}
+
+func specID(arg string) (string, error) {
+	id, err := strconv.ParseInt(arg, 10, 64)
+	if err != nil || id <= 0 {
+		return "", fmt.Errorf("invalid spec ID %q: must be a positive number", arg)
+	}
+	return strconv.FormatInt(id, 10), nil
+}

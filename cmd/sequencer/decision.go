@@ -1,0 +1,139 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"strconv"
+	"text/tabwriter"
+	"time"
+
+	"github.com/spf13/cobra"
+)
+
+// decision is a decision as the server's API returns it.
+type decision struct {
+	ID        int64     `json:"id"`
+	Title     string    `json:"title"`
+	Content   string    `json:"content"`
+	Author    string    `json:"author"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func newDecisionCmd(opts *options) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:     "decision",
+		Aliases: []string{"decisions"},
+		Short:   "Manage decisions (markdown documents shared by all users)",
+	}
+	cmd.AddCommand(
+		newDecisionListCmd(opts),
+		newDecisionGetCmd(opts),
+		newDecisionCreateCmd(opts),
+		newDecisionDeleteCmd(opts),
+	)
+	return cmd
+}
+
+func newDecisionListCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:     "list",
+		Aliases: []string{"ls"},
+		Short:   "List every decision, newest first",
+		Args:    cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			var resp struct{ Decisions []decision }
+			if err := newAPIClient(opts).do(http.MethodGet, "/api/decisions", nil, &resp); err != nil {
+				return err
+			}
+			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
+			_, _ = fmt.Fprintln(w, "ID\tTITLE\tAUTHOR\tCREATED")
+			for _, d := range resp.Decisions {
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", d.ID, d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime))
+			}
+			return w.Flush()
+		},
+	}
+}
+
+func newDecisionGetCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:   "get <id>",
+		Short: "Show a decision",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			id, err := decisionID(args[0])
+			if err != nil {
+				return err
+			}
+			var d decision
+			if err := newAPIClient(opts).do(http.MethodGet, "/api/decisions/"+id, nil, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nAuthor:  %s\nCreated: %s\n\n%s\n",
+				d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime), d.Content)
+			return err
+		},
+	}
+}
+
+func newDecisionCreateCmd(opts *options) *cobra.Command {
+	var title, file string
+	cmd := &cobra.Command{
+		Use:   "create --title TITLE [-f FILE]",
+		Short: "Create a decision from a markdown file, or from stdin",
+		Example: `  sequencer decision create --title "Use Postgres" -f adr-001.md
+  cat adr-001.md | sequencer decision create --title "Use Postgres"`,
+		Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			content, err := readContent(cmd.InOrStdin(), file)
+			if err != nil {
+				return err
+			}
+			var d decision
+			body := map[string]string{"title": title, "content": content}
+			if err := newAPIClient(opts).do(http.MethodPost, "/api/decisions", body, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "decision %d created\n", d.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "title of the decision (required)")
+	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the decision's content; "-" or omitted reads stdin`)
+	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newDecisionDeleteCmd(opts *options) *cobra.Command {
+	return &cobra.Command{
+		Use:     "delete <id>",
+		Aliases: []string{"rm"},
+		Short:   "Delete a decision you created",
+		Args:    cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			id, err := decisionID(args[0])
+			if err != nil {
+				return err
+			}
+			if err := newAPIClient(opts).do(http.MethodDelete, "/api/decisions/"+id, nil, nil); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "decision %s deleted\n", id)
+			return err
+		},
+	}
+}
+
+func decisionID(arg string) (string, error) {
+	id, err := strconv.ParseInt(arg, 10, 64)
+	if err != nil || id <= 0 {
+		return "", fmt.Errorf("invalid decision ID %q: must be a positive number", arg)
+	}
+	return strconv.FormatInt(id, 10), nil
+}

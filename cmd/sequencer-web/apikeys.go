@@ -34,8 +34,9 @@ type keyStore interface {
 	remove(ctx context.Context, userID int64, name string) error
 	// list returns the user's keys, oldest first.
 	list(ctx context.Context, userID int64) ([]apiKey, error)
-	// valid reports whether token belongs to any stored key.
-	valid(ctx context.Context, token string) (bool, error)
+	// user returns the ID of the user owning token's key, or 0 if no stored
+	// key has that token.
+	user(ctx context.Context, token string) (int64, error)
 }
 
 // errInvalidKey is a key the user asked for that cannot be created; its
@@ -118,11 +119,14 @@ func (s pgKeyStore) list(ctx context.Context, userID int64) ([]apiKey, error) {
 	})
 }
 
-func (s pgKeyStore) valid(ctx context.Context, token string) (bool, error) {
+func (s pgKeyStore) user(ctx context.Context, token string) (int64, error) {
 	if !strings.HasPrefix(token, tokenPrefix) {
-		return false, nil
+		return 0, nil
 	}
-	var ok bool
-	err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM api_keys WHERE token_hash = $1)`, hashToken(token)).Scan(&ok)
-	return ok, err
+	var userID int64
+	err := s.pool.QueryRow(ctx, `SELECT user_id FROM api_keys WHERE token_hash = $1`, hashToken(token)).Scan(&userID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return userID, err
 }

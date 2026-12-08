@@ -67,11 +67,16 @@ func (s *fakeKeyStore) list(_ context.Context, userID int64) ([]apiKey, error) {
 	return keys, nil
 }
 
-func (s *fakeKeyStore) valid(_ context.Context, token string) (bool, error) {
+func (s *fakeKeyStore) user(_ context.Context, token string) (int64, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := hashToken(token)
-	return slices.ContainsFunc(s.keys, func(k fakeKey) bool { return bytes.Equal(k.hash, h) }), nil
+	for _, k := range s.keys {
+		if bytes.Equal(k.hash, h) {
+			return k.userID, nil
+		}
+	}
+	return 0, nil
 }
 
 func TestNewToken(t *testing.T) {
@@ -88,7 +93,7 @@ func TestNewToken(t *testing.T) {
 // TestKeysArePerUser: two users share one store, but each sees, uses and
 // deletes only their own keys, and both can use the same name.
 func TestKeysArePerUser(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, &fakeKeyStore{})
+	h := newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil)
 	alice := withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a"))
 	bob := withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b"))
 
@@ -109,7 +114,7 @@ func TestKeysArePerUser(t *testing.T) {
 }
 
 func TestKeysWithoutDatabase(t *testing.T) {
-	h := withCookie(newHandler(testAuthConfig, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
+	h := withCookie(newHandler(testAuthConfig, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
 
 	page := get(t, h, "/api-keys.html")
 	require.Equal(t, http.StatusOK, page.Code)

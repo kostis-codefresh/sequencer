@@ -5,7 +5,7 @@ Simple Golang tasker with graphical UI
 
 There are two programs:
 
-- `cmd/sequencer`: a CLI that runs a YAML pipeline of shell tasks.
+- `cmd/sequencer`: a CLI that runs a YAML pipeline of shell tasks and manages decisions, specs and epics on the web app.
 - `cmd/sequencer-web`: the web dashboard. This is what gets deployed.
 
 The web app needs PostgreSQL. The schema is created by
@@ -81,7 +81,30 @@ serve on port 8080, so run one at a time (or set `PORT`).
 | `make db-migrate-status` | Lists the migrations and which ones are applied |
 | `make db-migrate-create MIGRATION=name` | Creates the next numbered, empty migration file |
 
-## 4. Deploy to Azure Web Apps (first setup)
+## 4. Use the CLI
+
+```sh
+go run ./cmd/sequencer task run examples/simple-hello-world/pipeline.yaml
+```
+
+Decisions, specs and epics are markdown documents stored by the web app. Everyone can list and
+read them. Creating one needs an API key (from the API keys page), and only
+its creator can delete it.
+
+```sh
+export SEQUENCER_URL=http://localhost:8080   # the default; --server overrides it
+export SEQUENCER_API_KEY=seq_...             # --api-key overrides it
+
+sequencer decision create --title "Use Postgres" -f adr-001.md
+echo "# Use Go" | sequencer decision create --title "Use Go"   # without -f, reads stdin
+sequencer decision list
+sequencer decision get 1
+sequencer decision delete 1
+```
+
+`sequencer spec ...` and `sequencer epic ...` take the same commands and flags.
+
+## 5. Deploy to Azure Web Apps (first setup)
 
 The database is an Azure Database for PostgreSQL **Flexible Server** with
 private access only: it lives in a VNet and has no public endpoint. Replace the
@@ -111,7 +134,7 @@ private access only: it lives in a VNet and has no public endpoint. Replace the
    ```
 
 3. **Run the migrations** from inside the VNet. See
-   [5. Database migrations](#5-database-migrations).
+   [6. Database migrations](#6-database-migrations).
 
 4. **Configure the app** with App Settings:
 
@@ -141,7 +164,7 @@ private access only: it lives in a VNet and has no public endpoint. Replace the
      integration, the credentials, the database name and `sslmode=require`.
    - A migration that times out is not running inside the VNet.
 
-## 5. Database migrations
+## 6. Database migrations
 
 The `db-migrate-*` targets run goose v3.30.2 with `go run`, which needs Go 1.26
 (with the default `GOTOOLCHAIN=auto`, Go downloads it). They use the local

@@ -57,17 +57,17 @@ func TestPGKeyStore(t *testing.T) {
 	assert.Equal(t, "ci", keys[0].Name)
 	assert.Equal(t, token[:8], keys[0].Prefix)
 
-	for tok, want := range map[string]bool{token: true, bobToken: true, "seq_wrong": false, "": false} {
-		ok, err := s.valid(ctx, tok)
+	for tok, want := range map[string]int64{token: alice, bobToken: bob, "seq_wrong": 0, "": 0} {
+		userID, err := s.user(ctx, tok)
 		require.NoError(t, err)
-		assert.Equal(t, want, ok, tok)
+		assert.Equal(t, want, userID, tok)
 	}
 
 	require.NoError(t, s.remove(ctx, bob, "ci"))
-	ok, err := s.valid(ctx, bobToken)
+	userID, err := s.user(ctx, bobToken)
 	require.NoError(t, err)
-	assert.False(t, ok, "a removed key should no longer be valid")
-	ok, err = s.valid(ctx, token)
+	assert.Zero(t, userID, "a removed key should no longer be valid")
+	userID, err = s.user(ctx, token)
 	require.NoError(t, err)
-	assert.True(t, ok, "removing bob's key should not touch alice's")
+	assert.Equal(t, alice, userID, "removing bob's key should not touch alice's")
 }

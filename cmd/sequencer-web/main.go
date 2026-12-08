@@ -60,9 +60,10 @@ func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 // newHandler serves the dashboard. The API keys page and its endpoints need a
 // GitHub login; without the OAuth settings in cfg nobody can log in, so they
 // are unreachable, unless cfg.AuthDisabled opens them to everyone. db and keys
-// are nil when DATABASE_URL is not set; /readyz then reports the database as
-// down, and API keys can be neither created nor used.
-func newHandler(cfg authConfig, db pinger, keys keyStore) http.Handler {
+// and the decision, spec and epic stores are nil when DATABASE_URL is not set;
+// /readyz then reports the database as down, API keys can be neither created
+// nor used, and the decision, spec and epic routes answer 503.
+func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
 	tmpl := template.Must(template.ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
@@ -227,8 +228,12 @@ func newHandler(cfg authConfig, db pinger, keys keyStore) http.Handler {
 		execute(w, "tasks-section", pageData{Tasks: tasks.list()})
 	})
 
-	// Every /api/ route requires an API key.
-	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks)))
+	// Every /api/ route requires an API key, except reading decisions, specs
+	// and epics.
+	registerPublicDecisionRoutes(mux, decisions)
+	registerPublicSpecRoutes(mux, specs)
+	registerPublicEpicRoutes(mux, epics)
+	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks, decisions, specs, epics)))
 	return mux
 }
 
@@ -260,9 +265,9 @@ func main() {
 func handlerFromEnv(cfg authConfig) http.Handler {
 	pool := dbFromEnv()
 	if pool == nil {
-		return newHandler(cfg, nil, nil)
+		return newHandler(cfg, nil, nil, nil, nil, nil)
 	}
-	return newHandler(cfg, pool, pgKeyStore{pool: pool})
+	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool})
 }
 
 // dbFromEnv opens the pool for DATABASE_URL, or returns nil when it is unset.

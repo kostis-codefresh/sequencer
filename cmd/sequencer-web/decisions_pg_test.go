@@ -1,0 +1,66 @@
+package main
+
+import (
+	"context"
+	"os"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// TestPGDecisionStore runs against a migrated Postgres given in
+// TEST_DATABASE_URL; see TestPGKeyStore.
+func TestPGDecisionStore(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	pool, err := openDB(url)
+	require.NoError(t, err)
+	t.Cleanup(pool.Close)
+	ctx := context.Background()
+
+	// IDs no GitHub account has, removed with their decisions afterwards.
+	const alice, bob int64 = -1003, -1004
+	cleanup := func() {
+		_, err := pool.Exec(ctx, `DELETE FROM users WHERE id IN ($1, $2)`, alice, bob)
+		require.NoError(t, err)
+	}
+	cleanup()
+	t.Cleanup(cleanup)
+	_, err = pool.Exec(ctx, `INSERT INTO users (id, login) VALUES ($1, 'test-alice'), ($2, 'test-bob')`, alice, bob)
+	require.NoError(t, err)
+
+	s := pgDecisionStore{pool: pool}
+	_, err = s.add(ctx, alice, " ", "c")
+	require.EqualError(t, err, "title is required")
+
+	first, err := s.add(ctx, alice, "  Use Postgres ", "# Use Postgres\n\nBecause.")
+	require.NoError(t, err)
+	assert.Equal(t, "Use Postgres", first.Title)
+	assert.Equal(t, "# Use Postgres\n\nBecause.", first.Content)
+	assert.Equal(t, "test-alice", first.Author)
+	second, err := s.add(ctx, bob, "Use Go", "We like Go.")
+	require.NoError(t, err)
+
+	got, err := s.get(ctx, first.ID)
+	require.NoError(t, err)
+	assert.Equal(t, first, got)
+	_, err = s.get(ctx, -1)
+	require.ErrorIs(t, err, errDecisionNotFound)
+
+	list, err := s.list(ctx)
+	require.NoError(t, err)
+	var ids []int64
+	for _, d := range list {
+		if d.ID == first.ID || d.ID == second.ID {
+			ids = append(ids, d.ID)
+		}
+	}
+	assert.Equal(t, []int64{second.ID, first.ID}, ids, "everyone's decisions, newest first")
+
+	require.ErrorIs(t, s.remove(ctx, alice, second.ID), errNotDecisionOwner)
+	require.NoError(t, s.remove(ctx, bob, second.ID))
+	require.ErrorIs(t, s.remove(ctx, bob, second.ID), errDecisionNotFound)
+}

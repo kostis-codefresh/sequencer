@@ -25,7 +25,7 @@ func TestTaskRun_TooManyArgs(t *testing.T) {
 }
 
 func TestPlaceholders(t *testing.T) {
-	for _, noun := range []string{"task", "decision", "spec", "epic"} {
+	for _, noun := range []string{"task"} {
 		err := execute(noun, "list")
 		require.Error(t, err, noun)
 		assert.Contains(t, err.Error(), "not implemented", noun)

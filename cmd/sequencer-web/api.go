@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -11,6 +12,17 @@ import (
 )
 
 const maxBodyBytes = 1 << 20
+
+// apiUserKey is the request context key under which requireAPIKey stores the
+// ID of the user owning the request's API key.
+type apiUserKey struct{}
+
+// apiUser returns the ID of the user whose API key authorized r, or 0 outside
+// requireAPIKey.
+func apiUser(r *http.Request) int64 {
+	userID, _ := r.Context().Value(apiUserKey{}).(int64)
+	return userID
+}
 
 // requireAPIKey rejects requests without a valid "Authorization: Bearer <key>" header.
 // Every failure gets the same response so callers cannot tell which part was wrong.
@@ -23,25 +35,25 @@ func requireAPIKey(keys keyStore, next http.Handler) http.Handler {
 			return
 		}
 		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		ok := false
+		var userID int64
 		if strings.EqualFold(scheme, "Bearer") {
 			var err error
-			if ok, err = keys.valid(r.Context(), token); err != nil {
+			if userID, err = keys.user(r.Context(), token); err != nil {
 				log.Printf("checking an API key: %v", err)
 				writeError(w, http.StatusServiceUnavailable, "cannot check the API key, try again")
 				return
 			}
 		}
-		if !ok {
+		if userID == 0 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="sequencer"`)
 			writeError(w, http.StatusUnauthorized, "invalid or missing API key")
 			return
 		}
-		next.ServeHTTP(w, r)
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apiUserKey{}, userID)))
 	})
 }
 
-func newAPIHandler(tasks *taskStore) http.Handler {
+func newAPIHandler(tasks *taskStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, _ *http.Request) {
@@ -49,23 +61,11 @@ func newAPIHandler(tasks *taskStore) http.Handler {
 	})
 
 	mux.HandleFunc("POST /api/tasks", func(w http.ResponseWriter, r *http.Request) {
-		if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
-			writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
-			return
-		}
 		var req struct {
 			Name string `json:"name"`
 			User string `json:"user"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
-				return
-			}
-			writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		t, err := tasks.add(req.Name, req.User)
@@ -86,7 +86,116 @@ func newAPIHandler(tasks *taskStore) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	mux.HandleFunc("POST /api/decisions", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Title   string `json:"title"`
+			Content string `json:"content"`
+		}
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		d, err := decisions.add(r.Context(), apiUser(r), req.Title, req.Content)
+		var invalid errInvalidDecision
+		switch {
+		case errors.As(err, &invalid):
+			writeError(w, http.StatusBadRequest, invalid.Error())
+		case err != nil:
+			log.Printf("creating a decision: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not create the decision, try again")
+		default:
+			w.Header().Set("Location", "/api/decisions/"+strconv.FormatInt(d.ID, 10))
+			writeJSON(w, http.StatusCreated, d)
+		}
+	}))
+
+	mux.HandleFunc("DELETE /api/decisions/{id}", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errDecisionNotFound.Error())
+			return
+		}
+		err = decisions.remove(r.Context(), apiUser(r), id)
+		switch {
+		case errors.Is(err, errDecisionNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errNotDecisionOwner):
+			writeError(w, http.StatusForbidden, err.Error())
+		case err != nil:
+			log.Printf("deleting a decision: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not delete the decision, try again")
+		default:
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+
+	addSpecAPIRoutes(mux, specs)
+	addEpicAPIRoutes(mux, epics)
 	return mux
+}
+
+// registerPublicDecisionRoutes adds the decision routes that need no API key:
+// every decision is readable by everyone. Their patterns are more specific
+// than the "/api/" catch-all, so requireAPIKey never sees these requests.
+func registerPublicDecisionRoutes(mux *http.ServeMux, decisions decisionStore) {
+	mux.HandleFunc("GET /api/decisions", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
+		list, err := decisions.list(r.Context())
+		if err != nil {
+			log.Printf("listing decisions: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not list decisions, try again")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string][]decision{"decisions": list})
+	}))
+
+	mux.HandleFunc("GET /api/decisions/{id}", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errDecisionNotFound.Error())
+			return
+		}
+		d, err := decisions.get(r.Context(), id)
+		switch {
+		case errors.Is(err, errDecisionNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case err != nil:
+			log.Printf("getting a decision: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not get the decision, try again")
+		default:
+			writeJSON(w, http.StatusOK, d)
+		}
+	}))
+}
+
+// withDecisions answers 503 when there is no decision store (no database).
+func withDecisions(decisions decisionStore, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if decisions == nil {
+			writeError(w, http.StatusServiceUnavailable, "decisions need a database")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// decodeJSON decodes r's JSON body into v. On failure it writes the error
+// response and returns false.
+func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	if mt, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mt != "application/json" {
+		writeError(w, http.StatusUnsupportedMediaType, "Content-Type must be application/json")
+		return false
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBodyBytes))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request body too large")
+			return false
+		}
+		writeError(w, http.StatusBadRequest, "invalid JSON: "+err.Error())
+		return false
+	}
+	return true
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
