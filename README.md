@@ -1,39 +1,50 @@
 # sequencer
-Simple Golang tasker with graphical  UI
+Simple Golang tasker with graphical UI
 
-## PostgreSQL
+## 1. What it is and what it needs
 
-The web app (`cmd/sequencer-web`) reads its database from `DATABASE_URL`, a
-`postgres://` URL. It starts even when the database is down or `DATABASE_URL`
-is unset:
+There are two programs:
 
-- `GET /livez`: liveness. It always answers `200 {"status":"up"}`.
-- `GET /readyz`: readiness. It answers `200 {"status":"up","database":"up"}` when
-  the database responds. Otherwise it answers `503` with `"database":"down"`, or
-  `"database":"not configured"` when `DATABASE_URL` is unset.
+- `cmd/sequencer`: a CLI that runs a YAML pipeline of shell tasks.
+- `cmd/sequencer-web`: the web dashboard. This is what gets deployed.
 
-Migrations live in `migrations/` and run with [goose](https://github.com/pressly/goose).
-The app never migrates the schema itself.
+The web app needs PostgreSQL. The schema is created by
+[goose](https://github.com/pressly/goose) migrations in `migrations/`. The app
+never migrates the schema itself.
 
-### Local development
+| Setting | Purpose |
+|---|---|
+| `DATABASE_URL` | Postgres URL, e.g. `postgres://user:pass@host:5432/sequencer?sslmode=require` |
+| `PORT` | HTTP port (default `8080`) |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | GitHub OAuth app used for login |
+| `APP_BASE_URL` | Public URL of the app (default `http://localhost:8080`); the OAuth callback is `APP_BASE_URL/callback` |
+| `SESSION_KEY` | Key for the session cookie (random if unset, so logins don't survive a restart) |
+| `GITHUB_AUTH` | `false` turns login off. Only for local testing, never in a deployment |
 
-Both workflows need Docker with Compose v2. Both use the same Postgres
-container and data volume, so you can switch between them.
+The app starts even when the database is down or `DATABASE_URL` is unset. Two
+endpoints report its state:
 
-#### Workflow 1: just run the app
+- `GET /livez`: always `200 {"status":"up"}`.
+- `GET /readyz`: `200 {"status":"up","database":"up"}` when the database
+  responds, otherwise `503` with `"database":"down"` (or `"not configured"`
+  when `DATABASE_URL` is unset).
 
-To see the app running without touching the code:
+## 2. Run it locally
+
+You need Docker with Compose v2.
 
 ```sh
 make dev-up
 ```
 
-This starts Postgres, applies the migrations, then builds and starts the app
-from the same Dockerfile used for deployment. Open http://localhost:8080 once
-the logs settle. GitHub login is off (`GITHUB_AUTH=false`), so every page is
-open. Press Ctrl+C to stop it, and run `make dev-down` to remove the containers.
+This starts Postgres, applies the migrations, and builds and starts the app
+from the deployment Dockerfile. Open http://localhost:8080. Login is off, so
+every page is open. Press Ctrl+C to stop, and run `make dev-down` to remove the
+containers (the data is kept).
 
-#### Workflow 2: run Postgres in Docker, run and change the app with `go run`
+## 3. Develop locally
+
+Run Postgres in Docker and the app with `go run`:
 
 ```sh
 make db-up            # Postgres on localhost:5432 (user, password and db: sequencer)
@@ -43,8 +54,8 @@ export DATABASE_URL='postgres://sequencer:sequencer@localhost:5432/sequencer?ssl
 GITHUB_AUTH=false go run ./cmd/sequencer-web    # http://localhost:8080
 ```
 
-Edit the code, then stop `go run` (Ctrl+C) and start it again. To change the
-schema, add a migration and apply it:
+After editing the code, stop `go run` (Ctrl+C) and start it again. To change
+the schema:
 
 ```sh
 make db-migrate-create MIGRATION=add_something   # creates migrations/0000N_add_something.sql
@@ -52,99 +63,73 @@ make db-migrate-create MIGRATION=add_something   # creates migrations/0000N_add_
 make db-migrate-up
 ```
 
-When you are done, run `make db-down`. The data is kept for the next
-`make db-up`; `docker compose down -v` wipes it.
-
-`make dev-up` and `go run` both serve on port 8080, so run only one at a time
-(or set `PORT` for `go run`).
-
-### Makefile targets
+`make db-down` stops Postgres and keeps the data; `docker compose down -v`
+wipes it. This setup shares the container and data with `make dev-up`, but both
+serve on port 8080, so run one at a time (or set `PORT`).
 
 | Target | What it does |
 |---|---|
 | `make build` | Builds `dist/sequencer` and `dist/sequencer-web` |
 | `make test` | Runs all the Go tests |
 | `make lint` | Runs golangci-lint, with `--fix` |
-| `make coverage` | Prints a short coverage summary (`test-coverage` and `coverage-html` give full reports) |
+| `make coverage` | Short coverage summary (`test-coverage` and `coverage-html` give full reports) |
 | `make clean` | Removes `dist/` and the coverage files |
-| `make dev-up` | Workflow 1: Postgres + migrations + app in Docker, on :8080 |
-| `make dev-down` | Stops and removes the containers from `make dev-up` (the data is kept) |
-| `make db-up` | Starts only Postgres in Docker on :5432 and waits until it is ready |
-| `make db-down` | Stops Postgres (and the app container, if running); the data is kept |
+| `make dev-up` / `dev-down` | Whole app in Docker on :8080 / remove its containers |
+| `make db-up` / `db-down` | Only Postgres in Docker on :5432 / stop it (data is kept) |
 | `make db-migrate-up` | Applies every pending migration |
 | `make db-migrate-down` | Rolls back the latest migration |
 | `make db-migrate-status` | Lists the migrations and which ones are applied |
-| `make db-migrate-create MIGRATION=name` | Creates the next numbered, empty migration file in `migrations/` |
+| `make db-migrate-create MIGRATION=name` | Creates the next numbered, empty migration file |
 
-The `db-migrate-*` targets use the local database by default. To run them
-against another one, pass `DATABASE_URL`, for example
-`make db-migrate-up DATABASE_URL='postgres://...?sslmode=require'`. They run
-goose v3.30.2 with `go run`, which needs Go 1.26 (with the default
-`GOTOOLCHAIN=auto`, Go downloads it).
+## 4. Deploy to Azure Web Apps (first setup)
 
-### Deploying to Azure Web Apps
+The database is an Azure Database for PostgreSQL **Flexible Server** with
+private access only: it lives in a VNet and has no public endpoint. Replace the
+`<...>` values.
 
-The app needs an Azure Database for PostgreSQL **Flexible Server**. The examples
-use the Azure CLI. Replace the `<...>` values.
-
-1. **Create the server and the database.**
+1. **Create the server and the database in the VNet.**
 
    ```sh
    az postgres flexible-server create \
      --resource-group <rg> --name <server> --location <region> \
      --admin-user <admin> --admin-password '<password>' \
      --tier Burstable --sku-name Standard_B1ms --version 17 \
-     --public-access None
+     --vnet <vnet> --subnet <db-subnet>
    az postgres flexible-server db create \
      --resource-group <rg> --server-name <server> --database-name sequencer
    ```
 
-2. **Open the network.** Choose one option:
-   - **Public access.** Let Azure services in (this also covers the web app),
-     and add your own IP so that you can run the migrations from your machine:
+   Inside the VNet, `<server>.postgres.database.azure.com` resolves to the
+   server's private IP through the private DNS zone that Azure links to the
+   VNet.
 
-     ```sh
-     az postgres flexible-server firewall-rule create --resource-group <rg> --name <server> \
-       --rule-name allow-azure --start-ip-address 0.0.0.0 --end-ip-address 0.0.0.0
-     az postgres flexible-server firewall-rule create --resource-group <rg> --name <server> \
-       --rule-name my-ip --start-ip-address <your-ip> --end-ip-address <your-ip>
-     ```
-
-     The `0.0.0.0` rule admits every Azure service, including other
-     customers'. For production, choose private access instead.
-   - **Private access.** Create the server with `--vnet`/`--subnet` instead of
-     `--public-access`, and enable VNet integration on the web app in the same
-     VNet. The migrations then have to run from inside that VNet, for example
-     from a jump box or a CI runner there.
-
-3. **Run the migrations.** The password must be URL-encoded when it contains
-   characters such as `@`, `:` or `/`. Azure enforces TLS, so keep
-   `sslmode=require`.
+2. **Connect the web app to the VNet** (use a separate subnet for it):
 
    ```sh
-   make db-migrate-up DATABASE_URL='postgres://<admin>:<password>@<server>.postgres.database.azure.com:5432/sequencer?sslmode=require'
+   az webapp vnet-integration add --resource-group <rg> --name <app> \
+     --vnet <vnet> --subnet <app-subnet>
    ```
 
-   Then run `make db-migrate-status` with the same `DATABASE_URL` to check
-   which migrations were applied.
+3. **Run the migrations** from inside the VNet. See
+   [5. Database migrations](#5-database-migrations).
 
-4. **Point the web app at the database.** Set `DATABASE_URL` as an
-   **App Setting**:
+4. **Configure the app** with App Settings:
 
    ```sh
-   az webapp config appsettings set --resource-group <rg> --name <app> \
-     --settings DATABASE_URL='postgres://<admin>:<password>@<server>.postgres.database.azure.com:5432/sequencer?sslmode=require'
+   az webapp config appsettings set --resource-group <rg> --name <app> --settings \
+     DATABASE_URL='postgres://<admin>:<password>@<server>.postgres.database.azure.com:5432/sequencer?sslmode=require' \
+     GITHUB_CLIENT_ID=<id> GITHUB_CLIENT_SECRET=<secret> \
+     APP_BASE_URL=https://<app>.azurewebsites.net SESSION_KEY=<random-key>
    ```
 
-   Do not use the web app's *Connection strings* section. It hands the value
-   to the app in ADO.NET format (`Server=...;Database=...`), which the app
-   cannot parse.
+   URL-encode the password if it contains characters such as `@`, `:` or `/`,
+   and keep `sslmode=require` (Azure enforces TLS). Do not use the
+   *Connection strings* section: it passes the value in ADO.NET format, which
+   the app cannot parse.
 
-5. **Set the health check.** Under *Monitoring → Health check*, set the path
-   to `/livez`. App Service pulls instances that fail the health check out
-   of rotation and replaces them, so pointing it at `/readyz` would recycle
-   every instance during a database outage. After a deployment, check the
-   database connection with:
+5. **Set the health check** (*Monitoring → Health check*) to `/livez`. Not
+   `/readyz`: App Service replaces unhealthy instances, so a database outage
+   would recycle all of them. After deploying, check the database connection:
 
    ```sh
    curl https://<app>.azurewebsites.net/readyz
@@ -152,8 +137,101 @@ use the Azure CLI. Replace the `<...>` values.
 
 6. **Troubleshooting.**
    - `"database":"not configured"`: the `DATABASE_URL` App Setting is missing.
-   - `"database":"down"`: the app's log stream shows the actual error. Check
-     the firewall or VNet, the credentials, the database name, and
-     `sslmode=require`.
-   - A migration that times out from your machine usually means your IP is
-     not in the firewall rules.
+   - `"database":"down"`: the app's log stream shows the error. Check the VNet
+     integration, the credentials, the database name and `sslmode=require`.
+   - A migration that times out is not running inside the VNet.
+
+## 5. Database migrations
+
+The `db-migrate-*` targets run goose v3.30.2 with `go run`, which needs Go 1.26
+(with the default `GOTOOLCHAIN=auto`, Go downloads it). They use the local
+database unless you pass `DATABASE_URL`. Keep the goose version in sync with
+the image in `compose.yaml`.
+
+The Azure database has no public endpoint, so its migrations must run from
+inside the VNet. Use Cloud Shell for manual runs, or a Container Apps job for
+runs from CI.
+
+In the examples below, `DATABASE_URL` is:
+
+```sh
+export DATABASE_URL='postgres://<admin>:<password>@<server>.postgres.database.azure.com:5432/sequencer?sslmode=require'
+```
+
+### Manual: Azure Cloud Shell in the VNet
+
+One-time setup (Microsoft publishes templates for it under "Deploy Cloud Shell
+into an Azure virtual network"):
+
+- a subnet in the database's VNet, delegated to
+  `Microsoft.ContainerInstance/containerGroups`
+- an Azure Relay namespace with a private endpoint in the VNet
+- a storage account for the Cloud Shell file share
+
+Then open Cloud Shell, choose the VNet option and that subnet, and run:
+
+```sh
+git clone <repo-url> && cd sequencer
+make db-migrate-status DATABASE_URL="$DATABASE_URL"
+make db-migrate-up DATABASE_URL="$DATABASE_URL"
+```
+
+If fetching Go 1.26 is a problem, use the goose binary instead:
+
+```sh
+curl -fsSL -o goose https://github.com/pressly/goose/releases/download/v3.30.2/goose_linux_x86_64
+chmod +x goose
+./goose -dir migrations postgres "$DATABASE_URL" up
+```
+
+### Automatic: a Container Apps job in the VNet
+
+The job runs goose inside the VNet. Whoever starts it (for example a
+GitHub-hosted CI runner) only talks to the Azure API.
+
+**Build the image.** The official goose image does not contain the
+migrations, so build one that adds them. Do this before creating the job, and
+again for every release:
+
+```sh
+az acr login --name <acr>
+docker build -t <acr>.azurecr.io/sequencer-migrations:<tag> -f - . <<'EOF'
+FROM ghcr.io/pressly/goose:v3.30.2
+COPY migrations /migrations
+EOF
+docker push <acr>.azurecr.io/sequencer-migrations:<tag>
+```
+
+**Once:** create a Container Apps environment in a dedicated subnet of the VNet
+(see the Azure docs for its size and delegation) and the job:
+
+```sh
+az containerapp env create --resource-group <rg> --name <env> --location <region> \
+  --infrastructure-subnet-resource-id <subnet-id> --internal-only true
+
+az containerapp job create --resource-group <rg> --name sequencer-migrate --environment <env> \
+  --trigger-type Manual --replica-timeout 600 --replica-retry-limit 0 \
+  --image <acr>.azurecr.io/sequencer-migrations:<tag> \
+  --registry-server <acr>.azurecr.io --registry-identity system \
+  --secrets db-url="$DATABASE_URL" \
+  --env-vars GOOSE_DRIVER=postgres GOOSE_DBSTRING=secretref:db-url GOOSE_MIGRATION_DIR=/migrations \
+  --args up
+```
+
+The job pulls the image with its system-assigned identity, which needs the
+`AcrPull` role on the registry. If the first run fails to pull, run
+`az role assignment create --role AcrPull --assignee <job-principal-id> --scope <acr-id>`.
+
+**Every release:** build and push a new image as above, point the job at it
+and start it:
+
+```sh
+az containerapp job update --resource-group <rg> --name sequencer-migrate \
+  --image <acr>.azurecr.io/sequencer-migrations:<tag>
+az containerapp job start --resource-group <rg> --name sequencer-migrate
+az containerapp job execution list --resource-group <rg> --name sequencer-migrate -o table
+```
+
+In CI, run these before deploying the app, and fail the pipeline if the
+execution does not end in `Succeeded`. The goose output is in the environment's
+Log Analytics workspace.
