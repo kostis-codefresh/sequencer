@@ -20,6 +20,7 @@ import (
 type fakeDecisionStore struct {
 	mu        sync.Mutex
 	logins    map[int64]string
+	projects  *fakeProjectStore
 	decisions []fakeDecision
 	nextID    int64
 }
@@ -29,12 +30,14 @@ type fakeDecision struct {
 	userID int64
 }
 
-func (s *fakeDecisionStore) list(context.Context) ([]decision, error) {
+func (s *fakeDecisionStore) list(_ context.Context, project string) ([]decision, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := []decision{}
 	for _, d := range slices.Backward(s.decisions) {
-		list = append(list, d.decision)
+		if (project == "" || d.Project == project) && s.projects.active(d.Project) {
+			list = append(list, d.decision)
+		}
 	}
 	return list, nil
 }
@@ -50,15 +53,18 @@ func (s *fakeDecisionStore) get(_ context.Context, id int64) (decision, error) {
 	return decision{}, errDecisionNotFound
 }
 
-func (s *fakeDecisionStore) add(_ context.Context, userID int64, title, content string) (decision, error) {
-	title, err := checkDecision(title, content)
+func (s *fakeDecisionStore) add(_ context.Context, userID int64, project, title, content string) (decision, error) {
+	title, err := checkDecision(project, title, content)
 	if err != nil {
 		return decision{}, err
+	}
+	if !s.projects.active(project) {
+		return decision{}, errUnknownProject(project)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
-	d := decision{ID: s.nextID, Title: title, Content: content, Author: s.logins[userID], CreatedAt: time.Now().UTC()}
+	d := decision{ID: s.nextID, Project: project, Title: title, Content: content, Author: s.logins[userID], CreatedAt: time.Now().UTC()}
 	s.decisions = append(s.decisions, fakeDecision{d, userID})
 	return d, nil
 }
@@ -81,8 +87,10 @@ func (s *fakeDecisionStore) remove(_ context.Context, userID, id int64) error {
 // API key.
 func decisionsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 	t.Helper()
-	decisions := &fakeDecisionStore{logins: map[int64]string{1: "alice", 2: "bob"}}
-	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, decisions, nil, nil)
+	logins := map[int64]string{1: "alice", 2: "bob"}
+	projects := newFakeProjects(logins, "payments", "argo")
+	decisions := &fakeDecisionStore{logins: logins, projects: projects}
+	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, decisions, nil, nil)
 	aliceKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a")), "ci")
 	bobKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b")), "ci")
 	return h, aliceKey, bobKey
@@ -90,12 +98,13 @@ func decisionsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 
 func createDecision(t *testing.T, h http.Handler, key, title, content string) decision {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"title": title, "content": content})
+	body, err := json.Marshal(map[string]string{"project": "payments", "title": title, "content": content})
 	require.NoError(t, err)
 	rec := apiCall(t, h, http.MethodPost, "/api/decisions", key, string(body))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var d decision
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &d))
+	assert.Equal(t, "payments", d.Project)
 	assert.Equal(t, "/api/decisions/"+strconv.FormatInt(d.ID, 10), rec.Header().Get("Location"))
 	return d
 }
@@ -128,6 +137,10 @@ func TestDecisionsAreReadableByEveryone(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, first, got)
 
+	rec = get(t, h, "/api/decisions?project=argo")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"decisions":[]}`, rec.Body.String(), "only the project's decisions")
+
 	for _, path := range []string{"/api/decisions/999", "/api/decisions/abc"} {
 		rec = get(t, h, path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
@@ -137,7 +150,7 @@ func TestDecisionsAreReadableByEveryone(t *testing.T) {
 
 func TestCreateDecisionRequiresKey(t *testing.T) {
 	h, _, _ := decisionsApp(t)
-	body := `{"title":"t","content":"c"}`
+	body := `{"project":"payments","title":"t","content":"c"}`
 
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/decisions", "", body))
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/decisions", "seq_wrong", body))
@@ -148,10 +161,12 @@ func TestCreateDecisionRequiresKey(t *testing.T) {
 func TestCreateDecisionValidation(t *testing.T) {
 	h, key, _ := decisionsApp(t)
 	for body, want := range map[string]string{
-		`{"title":" ","content":"c"}`:                                `{"error":"title is required"}`,
-		`{"title":"t","content":" "}`:                                `{"error":"content is required"}`,
-		`{"title":"` + strings.Repeat("a", 201) + `","content":"c"}`: `{"error":"title is longer than 200 bytes"}`,
-		`{"title":"t","content":"c","x":1}`:                          "",
+		`{"project":"payments","title":" ","content":"c"}`:                                `{"error":"title is required"}`,
+		`{"project":"payments","title":"t","content":" "}`:                                `{"error":"content is required"}`,
+		`{"project":"payments","title":"` + strings.Repeat("a", 201) + `","content":"c"}`: `{"error":"title is longer than 200 bytes"}`,
+		`{"title":"t","content":"c"}`:                                                     `{"error":"project is required"}`,
+		`{"project":"nope","title":"t","content":"c"}`:                                    `{"error":"project \"nope\" not found"}`,
+		`{"project":"payments","title":"t","content":"c","x":1}`:                          "",
 	} {
 		rec := apiCall(t, h, http.MethodPost, "/api/decisions", key, body)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, body)
@@ -177,7 +192,7 @@ func TestOnlyCreatorDeletesDecision(t *testing.T) {
 }
 
 func TestDecisionsWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
 	for _, path := range []string{"/api/decisions", "/api/decisions/1"} {
 		rec := get(t, h, path)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)

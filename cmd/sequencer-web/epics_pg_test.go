@@ -32,16 +32,23 @@ func TestPGEpicStore(t *testing.T) {
 	_, err = pool.Exec(ctx, `INSERT INTO users (id, login) VALUES ($1, 'test-alice'), ($2, 'test-bob')`, alice, bob)
 	require.NoError(t, err)
 
-	s := pgEpicStore{pool: pool}
-	_, err = s.add(ctx, alice, " ", "c")
-	require.EqualError(t, err, "title is required")
+	projects := pgProjectStore{pool: pool}
+	proj, err := projects.add(ctx, alice, project{Name: "test-epics"})
+	require.NoError(t, err)
 
-	first, err := s.add(ctx, alice, "  Use Postgres ", "# Use Postgres\n\nBecause.")
+	s := pgEpicStore{pool: pool}
+	_, err = s.add(ctx, alice, proj.Name, " ", "c")
+	require.EqualError(t, err, "title is required")
+	_, err = s.add(ctx, alice, "test-nope", "t", "c")
+	require.EqualError(t, err, `project "test-nope" not found`)
+
+	first, err := s.add(ctx, alice, proj.Name, "  Use Postgres ", "# Use Postgres\n\nBecause.")
 	require.NoError(t, err)
 	assert.Equal(t, "Use Postgres", first.Title)
 	assert.Equal(t, "# Use Postgres\n\nBecause.", first.Content)
 	assert.Equal(t, "test-alice", first.Author)
-	second, err := s.add(ctx, bob, "Use Go", "We like Go.")
+	assert.Equal(t, proj.Name, first.Project)
+	second, err := s.add(ctx, bob, proj.Name, "Use Go", "We like Go.")
 	require.NoError(t, err)
 
 	got, err := s.get(ctx, first.ID)
@@ -50,7 +57,7 @@ func TestPGEpicStore(t *testing.T) {
 	_, err = s.get(ctx, -1)
 	require.ErrorIs(t, err, errEpicNotFound)
 
-	list, err := s.list(ctx)
+	list, err := s.list(ctx, "")
 	require.NoError(t, err)
 	var ids []int64
 	for _, d := range list {
@@ -60,7 +67,18 @@ func TestPGEpicStore(t *testing.T) {
 	}
 	assert.Equal(t, []int64{second.ID, first.ID}, ids, "everyone's epics, newest first")
 
+	list, err = s.list(ctx, proj.Name)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	assert.Equal(t, second.ID, list[0].ID)
+
 	require.ErrorIs(t, s.remove(ctx, alice, second.ID), errNotEpicOwner)
 	require.NoError(t, s.remove(ctx, bob, second.ID))
 	require.ErrorIs(t, s.remove(ctx, bob, second.ID), errEpicNotFound)
+
+	// The epics of a deleted project are no longer listed.
+	require.NoError(t, projects.remove(ctx, alice, proj.Name))
+	list, err = s.list(ctx, proj.Name)
+	require.NoError(t, err)
+	assert.Empty(t, list)
 }

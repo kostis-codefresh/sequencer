@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"net/url"
+	"os"
 	"strconv"
 	"text/tabwriter"
 	"time"
@@ -13,6 +15,7 @@ import (
 // epicDoc is an epic as the server's API returns it.
 type epicDoc struct {
 	ID        int64     `json:"id"`
+	Project   string    `json:"project"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
@@ -35,24 +38,31 @@ func newEpicCmd(opts *options) *cobra.Command {
 }
 
 func newEpicListCmd(opts *options) *cobra.Command {
-	return &cobra.Command{
-		Use:     "list",
+	var project string
+	cmd := &cobra.Command{
+		Use:     "list [--project NAME]",
 		Aliases: []string{"ls"},
-		Short:   "List every epic, newest first",
+		Short:   "List the epics of a project, or of every project, newest first",
 		Args:    cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			path := "/api/epics"
+			if project != "" {
+				path += "?project=" + url.QueryEscape(project)
+			}
 			var resp struct{ Epics []epicDoc }
-			if err := newAPIClient(opts).do(http.MethodGet, "/api/epics", nil, &resp); err != nil {
+			if err := newAPIClient(opts).do(http.MethodGet, path, nil, &resp); err != nil {
 				return err
 			}
 			w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 3, ' ', 0)
-			_, _ = fmt.Fprintln(w, "ID\tTITLE\tAUTHOR\tCREATED")
+			_, _ = fmt.Fprintln(w, "ID\tPROJECT\tTITLE\tAUTHOR\tCREATED")
 			for _, d := range resp.Epics {
-				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\n", d.ID, d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime))
+				_, _ = fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", d.ID, d.Project, d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime))
 			}
 			return w.Flush()
 		},
 	}
+	cmd.Flags().StringVar(&project, "project", os.Getenv("SEQUENCER_PROJECT"), "list only this project's epics (env SEQUENCER_PROJECT)")
+	return cmd
 }
 
 func newEpicGetCmd(opts *options) *cobra.Command {
@@ -69,31 +79,34 @@ func newEpicGetCmd(opts *options) *cobra.Command {
 			if err := newAPIClient(opts).do(http.MethodGet, "/api/epics/"+id, nil, &d); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nAuthor:  %s\nCreated: %s\n\n%s\n",
-				d.Title, d.Author, d.CreatedAt.Local().Format(time.DateTime), d.Content)
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nProject: %s\nAuthor:  %s\nCreated: %s\n\n%s\n",
+				d.Title, d.Project, d.Author, d.CreatedAt.Local().Format(time.DateTime), d.Content)
 			return err
 		},
 	}
 }
 
 func newEpicCreateCmd(opts *options) *cobra.Command {
-	var title, file string
+	var project, title, file string
 	cmd := &cobra.Command{
-		Use:   "create --title TITLE [-f FILE]",
+		Use:   "create --project NAME --title TITLE [-f FILE]",
 		Short: "Create an epic from a markdown file, or from stdin",
-		Example: `  sequencer epic create --title "Use Postgres" -f epic-001.md
-  cat epic-001.md | sequencer epic create --title "Use Postgres"`,
+		Example: `  sequencer epic create --project payments --title "Use Postgres" -f epic-001.md
+  cat epic-001.md | sequencer epic create --project payments --title "Use Postgres"`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if opts.apiKey == "" {
 				return errNoAPIKey
+			}
+			if project == "" {
+				return errNoProject
 			}
 			content, err := readContent(cmd.InOrStdin(), file)
 			if err != nil {
 				return err
 			}
 			var d epicDoc
-			body := map[string]string{"title": title, "content": content}
+			body := map[string]string{"project": project, "title": title, "content": content}
 			if err := newAPIClient(opts).do(http.MethodPost, "/api/epics", body, &d); err != nil {
 				return err
 			}
@@ -101,6 +114,7 @@ func newEpicCreateCmd(opts *options) *cobra.Command {
 			return err
 		},
 	}
+	cmd.Flags().StringVar(&project, "project", os.Getenv("SEQUENCER_PROJECT"), "project of the epic (required; env SEQUENCER_PROJECT)")
 	cmd.Flags().StringVar(&title, "title", "", "title of the epic (required)")
 	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the epic's content; "-" or omitted reads stdin`)
 	_ = cmd.MarkFlagRequired("title")

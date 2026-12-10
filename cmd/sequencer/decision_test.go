@@ -18,7 +18,7 @@ import (
 // stubServer records the last request it got and answers it with status and body.
 type stubServer struct {
 	*httptest.Server
-	method, path, auth, contentType, body string
+	method, path, query, auth, contentType, body string
 }
 
 func newStubServer(t *testing.T, status int, body string) *stubServer {
@@ -26,7 +26,7 @@ func newStubServer(t *testing.T, status int, body string) *stubServer {
 	s := &stubServer{}
 	s.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
-		s.method, s.path, s.body = r.Method, r.URL.Path, string(b)
+		s.method, s.path, s.query, s.body = r.Method, r.URL.EscapedPath(), r.URL.RawQuery, string(b)
 		s.auth, s.contentType = r.Header.Get("Authorization"), r.Header.Get("Content-Type")
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -49,7 +49,7 @@ func run(t *testing.T, stdin string, args ...string) (string, error) {
 	return out.String(), err
 }
 
-const aDecision = `{"id":7,"title":"Use Postgres","content":"# Use Postgres\n\nBecause.","author":"alice","created_at":"2026-12-08T10:00:00Z"}`
+const aDecision = `{"id":7,"project":"payments","title":"Use Postgres","content":"# Use Postgres\n\nBecause.","author":"alice","created_at":"2026-12-08T10:00:00Z"}`
 
 func TestDecisionList(t *testing.T) {
 	s := newStubServer(t, http.StatusOK, `{"decisions":[`+aDecision+`]}`)
@@ -57,8 +57,12 @@ func TestDecisionList(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "GET /api/decisions", s.method+" "+s.path)
 	assert.Empty(t, s.auth, "listing should not need a key")
-	assert.Contains(t, out, "ID   TITLE")
-	assert.Regexp(t, `7\s+Use Postgres\s+alice\s+2026-12-08`, out)
+	assert.Contains(t, out, "ID   PROJECT    TITLE")
+	assert.Regexp(t, `7\s+payments\s+Use Postgres\s+alice\s+2026-12-08`, out)
+
+	_, err = run(t, "", "decision", "list", "--project", "a b", "--server", s.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "GET /api/decisions?project=a+b", s.method+" "+s.path+"?"+s.query)
 }
 
 func TestDecisionGet(t *testing.T) {
@@ -66,7 +70,7 @@ func TestDecisionGet(t *testing.T) {
 	out, err := run(t, "", "decision", "get", "7", "--server", s.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "GET /api/decisions/7", s.method+" "+s.path)
-	assert.Contains(t, out, "Title:   Use Postgres\nAuthor:  alice\n")
+	assert.Contains(t, out, "Title:   Use Postgres\nProject: payments\nAuthor:  alice\n")
 	assert.Contains(t, out, "\n\n# Use Postgres\n\nBecause.\n")
 
 	_, err = run(t, "", "decision", "get", "../keys", "--server", s.URL)
@@ -88,7 +92,7 @@ func TestDecisionCreate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubServer(t, http.StatusCreated, aDecision)
-			args := append([]string{"decision", "create", "--title", "Use Postgres", "--server", s.URL, "--api-key", "seq_k"}, tc.args...)
+			args := append([]string{"decision", "create", "--project", "payments", "--title", "Use Postgres", "--server", s.URL, "--api-key", "seq_k"}, tc.args...)
 			out, err := run(t, tc.stdin, args...)
 			require.NoError(t, err)
 			assert.Equal(t, "decision 7 created\n", out)
@@ -97,7 +101,7 @@ func TestDecisionCreate(t *testing.T) {
 			assert.Equal(t, "application/json", s.contentType)
 			var body map[string]string
 			require.NoError(t, json.Unmarshal([]byte(s.body), &body))
-			assert.Equal(t, map[string]string{"title": "Use Postgres", "content": tc.wantContent}, body)
+			assert.Equal(t, map[string]string{"project": "payments", "title": "Use Postgres", "content": tc.wantContent}, body)
 		})
 	}
 }
@@ -105,17 +109,23 @@ func TestDecisionCreate(t *testing.T) {
 func TestDecisionCreateErrors(t *testing.T) {
 	s := newStubServer(t, http.StatusBadRequest, `{"error":"content is required"}`)
 	t.Setenv("SEQUENCER_API_KEY", "")
+	t.Setenv("SEQUENCER_PROJECT", "")
 
 	_, err := run(t, "x", "decision", "create", "--title", "t", "--server", s.URL)
 	require.ErrorIs(t, err, errNoAPIKey)
 	assert.Empty(t, s.method, "no request should be sent without a key")
 
+	_, err = run(t, "x", "decision", "create", "--title", "t", "--server", s.URL, "--api-key", "k")
+	require.ErrorIs(t, err, errNoProject)
+	assert.Empty(t, s.method, "no request should be sent without a project")
+
 	_, err = run(t, "x", "decision", "create", "--server", s.URL, "--api-key", "k")
 	require.ErrorContains(t, err, `required flag(s) "title" not set`)
 
-	_, err = run(t, "", "decision", "create", "--title", "t", "-f", "/does/not/exist.md", "--server", s.URL, "--api-key", "k")
+	_, err = run(t, "", "decision", "create", "--project", "p", "--title", "t", "-f", "/does/not/exist.md", "--server", s.URL, "--api-key", "k")
 	require.ErrorContains(t, err, "no such file")
 
+	t.Setenv("SEQUENCER_PROJECT", "payments")
 	_, err = run(t, " ", "decision", "create", "--title", "t", "--server", s.URL, "--api-key", "k")
 	require.EqualError(t, err, "server: content is required (HTTP 400)")
 }

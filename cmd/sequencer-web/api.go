@@ -53,7 +53,7 @@ func requireAPIKey(keys keyStore, next http.Handler) http.Handler {
 	})
 }
 
-func newAPIHandler(tasks *taskStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
+func newAPIHandler(tasks *taskStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, _ *http.Request) {
@@ -88,15 +88,19 @@ func newAPIHandler(tasks *taskStore, decisions decisionStore, specs specStore, e
 
 	mux.HandleFunc("POST /api/decisions", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Project string `json:"project"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := decisions.add(r.Context(), apiUser(r), req.Title, req.Content)
+		d, err := decisions.add(r.Context(), apiUser(r), req.Project, req.Title, req.Content)
 		var invalid errInvalidDecision
+		var unknown errInvalidProject
 		switch {
+		case errors.As(err, &unknown):
+			writeError(w, http.StatusBadRequest, unknown.Error())
 		case errors.As(err, &invalid):
 			writeError(w, http.StatusBadRequest, invalid.Error())
 		case err != nil:
@@ -128,6 +132,7 @@ func newAPIHandler(tasks *taskStore, decisions decisionStore, specs specStore, e
 		}
 	}))
 
+	addProjectAPIRoutes(mux, projects)
 	addSpecAPIRoutes(mux, specs)
 	addEpicAPIRoutes(mux, epics)
 	return mux
@@ -138,7 +143,7 @@ func newAPIHandler(tasks *taskStore, decisions decisionStore, specs specStore, e
 // than the "/api/" catch-all, so requireAPIKey never sees these requests.
 func registerPublicDecisionRoutes(mux *http.ServeMux, decisions decisionStore) {
 	mux.HandleFunc("GET /api/decisions", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
-		list, err := decisions.list(r.Context())
+		list, err := decisions.list(r.Context(), r.FormValue("project"))
 		if err != nil {
 			log.Printf("listing decisions: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not list decisions, try again")

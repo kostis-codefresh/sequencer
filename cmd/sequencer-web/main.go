@@ -31,6 +31,10 @@ type pageData struct {
 	Error   string
 	// User is the logged-in GitHub login, or "". The navbar shows Login without it.
 	User string
+	// Projects are the navbar picker's choices, and Project the selected one
+	// (nil without projects), whose items the list pages show.
+	Projects []project
+	Project  *project
 	// The list pages' items.
 	Decisions []decision
 	Specs     []spec
@@ -72,7 +76,7 @@ func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 // and the decision, spec and epic stores are nil when DATABASE_URL is not set;
 // /readyz then reports the database as down, API keys can be neither created
 // nor used, and the decision, spec and epic routes answer 503.
-func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
+func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
 	tmpl := template.Must(template.ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
@@ -108,12 +112,14 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStor
 	}
 	// page returns the data every page gets.
 	page := func(r *http.Request, name string) pageData {
-		return pageData{
+		data := pageData{
 			Version: version,
 			Page:    name,
 			Tasks:   tasks.list(),
 			User:    auth.current(r),
 		}
+		projectsSection(r, projects, &data)
+		return data
 	}
 	render := func(w http.ResponseWriter, r *http.Request, name string) {
 		// login.html is served only by GET /login, which fills in its data.
@@ -165,6 +171,7 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStor
 	mux.HandleFunc("GET /{page}", func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, r.PathValue("page"))
 	})
+	mux.HandleFunc("GET /select-project", selectProject)
 	registerDecisionPages(mux, decisions, page, execute)
 	registerSpecPages(mux, specs, page, execute)
 	registerEpicPages(mux, epics, page, execute)
@@ -251,12 +258,13 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, decisions decisionStor
 		execute(w, "tasks-section", pageData{Tasks: tasks.list()})
 	})
 
-	// Every /api/ route requires an API key, except reading decisions, specs
-	// and epics.
+	// Every /api/ route requires an API key, except reading projects,
+	// decisions, specs and epics.
+	registerPublicProjectRoutes(mux, projects)
 	registerPublicDecisionRoutes(mux, decisions)
 	registerPublicSpecRoutes(mux, specs)
 	registerPublicEpicRoutes(mux, epics)
-	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks, decisions, specs, epics)))
+	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks, projects, decisions, specs, epics)))
 	return mux
 }
 
@@ -288,9 +296,9 @@ func main() {
 func handlerFromEnv(cfg authConfig) http.Handler {
 	pool := dbFromEnv()
 	if pool == nil {
-		return newHandler(cfg, nil, nil, nil, nil, nil)
+		return newHandler(cfg, nil, nil, nil, nil, nil, nil)
 	}
-	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool})
+	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgProjectStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool})
 }
 
 // dbFromEnv opens the pool for DATABASE_URL, or returns nil when it is unset.

@@ -18,6 +18,7 @@ import (
 // its creator (Author) can delete it.
 type spec struct {
 	ID        int64     `json:"id"`
+	Project   string    `json:"project"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
@@ -26,12 +27,14 @@ type spec struct {
 
 // specStore holds the specs of all users.
 type specStore interface {
-	// list returns every spec, newest first.
-	list(ctx context.Context) ([]spec, error)
+	// list returns the specs of project, or of every project when it
+	// is "", newest first. Specs of inactive projects are never listed.
+	list(ctx context.Context, project string) ([]spec, error)
 	// get returns errSpecNotFound for an unknown id.
 	get(ctx context.Context, id int64) (spec, error)
-	// add creates a spec owned by userID, who must exist in users.
-	add(ctx context.Context, userID int64, title, content string) (spec, error)
+	// add creates a spec owned by userID, who must exist in users, in
+	// the active project of that name.
+	add(ctx context.Context, userID int64, project, title, content string) (spec, error)
 	// remove deletes a spec of userID's. It returns errSpecNotFound
 	// for an unknown id and errNotSpecOwner for another user's spec.
 	remove(ctx context.Context, userID, id int64) error
@@ -48,9 +51,11 @@ type errInvalidSpec struct{ msg string }
 
 func (e errInvalidSpec) Error() string { return e.msg }
 
-func checkSpec(title, content string) (string, error) {
+func checkSpec(project, title, content string) (string, error) {
 	title = strings.TrimSpace(title)
 	switch {
+	case project == "":
+		return "", errInvalidSpec{"project is required"}
 	case title == "":
 		return "", errInvalidSpec{"title is required"}
 	case len(title) > maxTitleLen:
@@ -66,17 +71,18 @@ type pgSpecStore struct {
 	pool *pgxpool.Pool
 }
 
-const selectSpecs = `SELECT d.id, d.title, d.content, u.login, d.created_at
-	FROM specs d JOIN users u ON u.id = d.user_id`
+const selectSpecs = `SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+	FROM specs d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`
 
 func scanSpec(row pgx.CollectableRow) (spec, error) {
 	var d spec
-	err := row.Scan(&d.ID, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
+	err := row.Scan(&d.ID, &d.Project, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
 	return d, err
 }
 
-func (s pgSpecStore) list(ctx context.Context) ([]spec, error) {
-	rows, _ := s.pool.Query(ctx, selectSpecs+` ORDER BY d.created_at DESC, d.id DESC`)
+func (s pgSpecStore) list(ctx context.Context, project string) ([]spec, error) {
+	rows, _ := s.pool.Query(ctx, selectSpecs+` WHERE p.active AND ($1 = '' OR p.name = $1)
+		ORDER BY d.created_at DESC, d.id DESC`, project)
 	return pgx.CollectRows(rows, scanSpec)
 }
 
@@ -89,19 +95,25 @@ func (s pgSpecStore) get(ctx context.Context, id int64) (spec, error) {
 	return d, err
 }
 
-func (s pgSpecStore) add(ctx context.Context, userID int64, title, content string) (spec, error) {
-	title, err := checkSpec(title, content)
+func (s pgSpecStore) add(ctx context.Context, userID int64, project, title, content string) (spec, error) {
+	title, err := checkSpec(project, title, content)
 	if err != nil {
 		return spec{}, err
 	}
 	rows, _ := s.pool.Query(ctx,
 		`WITH d AS (
-			INSERT INTO specs (user_id, title, content) VALUES ($1, $2, $3)
-			RETURNING id, user_id, title, content, created_at
+			INSERT INTO specs (user_id, project_id, title, content)
+			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
+			RETURNING id, user_id, project_id, title, content, created_at
 		)
-		SELECT d.id, d.title, d.content, u.login, d.created_at FROM d JOIN users u ON u.id = d.user_id`,
-		userID, title, content)
-	return pgx.CollectExactlyOneRow(rows, scanSpec)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		userID, project, title, content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanSpec)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return spec{}, errUnknownProject(project)
+	}
+	return d, err
 }
 
 func (s pgSpecStore) remove(ctx context.Context, userID, id int64) error {
@@ -123,15 +135,19 @@ func (s pgSpecStore) remove(ctx context.Context, userID, id int64) error {
 func addSpecAPIRoutes(mux *http.ServeMux, specs specStore) {
 	mux.HandleFunc("POST /api/specs", withSpecs(specs, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Project string `json:"project"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := specs.add(r.Context(), apiUser(r), req.Title, req.Content)
+		d, err := specs.add(r.Context(), apiUser(r), req.Project, req.Title, req.Content)
 		var invalid errInvalidSpec
+		var unknown errInvalidProject
 		switch {
+		case errors.As(err, &unknown):
+			writeError(w, http.StatusBadRequest, unknown.Error())
 		case errors.As(err, &invalid):
 			writeError(w, http.StatusBadRequest, invalid.Error())
 		case err != nil:
@@ -169,7 +185,7 @@ func addSpecAPIRoutes(mux *http.ServeMux, specs specStore) {
 // than the "/api/" catch-all, so requireAPIKey never sees these requests.
 func registerPublicSpecRoutes(mux *http.ServeMux, specs specStore) {
 	mux.HandleFunc("GET /api/specs", withSpecs(specs, func(w http.ResponseWriter, r *http.Request) {
-		list, err := specs.list(r.Context())
+		list, err := specs.list(r.Context(), r.FormValue("project"))
 		if err != nil {
 			log.Printf("listing specs: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not list specs, try again")
@@ -208,14 +224,18 @@ func withSpecs(specs specStore, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// specsSection fills data with every spec, for the list page, or
-// with why they cannot be shown.
+// specsSection fills data with the selected project's specs, for the
+// list page, or with why they cannot be shown.
 func specsSection(r *http.Request, specs specStore, data *pageData) {
-	if specs == nil {
+	switch {
+	case specs == nil:
 		data.Error = "Specs need a database (DATABASE_URL is not set)."
 		return
+	case data.Project == nil:
+		data.Error = noProjects
+		return
 	}
-	list, err := specs.list(r.Context())
+	list, err := specs.list(r.Context(), data.Project.Name)
 	if err != nil {
 		log.Printf("listing specs: %v", err)
 		data.Error = "Could not load specs, try again."

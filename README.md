@@ -87,17 +87,27 @@ serve on port 8080, so run one at a time (or set `PORT`).
 go run ./cmd/sequencer task run examples/simple-hello-world/pipeline.yaml
 ```
 
-Decisions, specs and epics are markdown documents stored by the web app. Everyone can list and
-read them. Creating one needs an API key (from the API keys page), and only
-its creator can delete it.
+Projects group everything else: every decision, spec and epic belongs to one
+project. Decisions, specs and epics are markdown documents stored by the web
+app. Everyone can list and read projects and documents. Creating one needs an
+API key (from the API keys page), and only its creator can change or delete it.
+Deleting a project only marks it inactive: it disappears from the UI and the
+API, and its documents are kept.
 
 ```sh
 export SEQUENCER_URL=http://localhost:8080   # the default; --server overrides it
 export SEQUENCER_API_KEY=seq_...             # --api-key overrides it
 
+sequencer project create payments --description "Card payments" --repo https://github.com/acme/payments --website https://pay.example.com
+sequencer project update payments --name billing   # only the flags given change
+sequencer project list
+sequencer project get billing
+sequencer project delete billing
+
+export SEQUENCER_PROJECT=payments            # --project overrides it
 sequencer decision create --title "Use Postgres" -f adr-001.md
-echo "# Use Go" | sequencer decision create --title "Use Go"   # without -f, reads stdin
-sequencer decision list
+echo "# Use Go" | sequencer decision create --project payments --title "Use Go"   # without -f, reads stdin
+sequencer decision list                      # --project filters
 sequencer decision get 1
 sequencer decision delete 1
 ```

@@ -16,32 +16,39 @@ type pageKind struct {
 	name  string // "decision"
 	path  string // "decisions": /decisions.html lists, /decisions/{id} shows one
 	title string // "Decisions"
-	// app returns the app with an empty store of the kind, and a function
-	// adding an item to that store as alice.
+	// app returns the app with the projects "payments" and "web" and an
+	// empty store of the kind, and a function adding an item to that store
+	// as alice, in "payments".
 	app func(t *testing.T) (h http.Handler, add func(title, content string) int64)
 }
 
 var pageKinds = []pageKind{
 	{"decision", "decisions", "Decisions", func(t *testing.T) (http.Handler, func(string, string) int64) {
-		s := &fakeDecisionStore{logins: map[int64]string{1: "alice"}}
-		return newHandler(testAuthConfig, nil, nil, s, nil, nil), func(title, content string) int64 {
-			d, err := s.add(context.Background(), 1, title, content)
+		logins := map[int64]string{1: "alice"}
+		projects := newFakeProjects(logins, "payments", "web")
+		s := &fakeDecisionStore{logins: logins, projects: projects}
+		return newHandler(testAuthConfig, nil, nil, projects, s, nil, nil), func(title, content string) int64 {
+			d, err := s.add(context.Background(), 1, "payments", title, content)
 			require.NoError(t, err)
 			return d.ID
 		}
 	}},
 	{"spec", "specs", "Specs", func(t *testing.T) (http.Handler, func(string, string) int64) {
-		s := &fakeSpecStore{logins: map[int64]string{1: "alice"}}
-		return newHandler(testAuthConfig, nil, nil, nil, s, nil), func(title, content string) int64 {
-			d, err := s.add(context.Background(), 1, title, content)
+		logins := map[int64]string{1: "alice"}
+		projects := newFakeProjects(logins, "payments", "web")
+		s := &fakeSpecStore{logins: logins, projects: projects}
+		return newHandler(testAuthConfig, nil, nil, projects, nil, s, nil), func(title, content string) int64 {
+			d, err := s.add(context.Background(), 1, "payments", title, content)
 			require.NoError(t, err)
 			return d.ID
 		}
 	}},
 	{"epic", "epics", "Epics", func(t *testing.T) (http.Handler, func(string, string) int64) {
-		s := &fakeEpicStore{logins: map[int64]string{1: "alice"}}
-		return newHandler(testAuthConfig, nil, nil, nil, nil, s), func(title, content string) int64 {
-			d, err := s.add(context.Background(), 1, title, content)
+		logins := map[int64]string{1: "alice"}
+		projects := newFakeProjects(logins, "payments", "web")
+		s := &fakeEpicStore{logins: logins, projects: projects}
+		return newHandler(testAuthConfig, nil, nil, projects, nil, nil, s), func(title, content string) int64 {
+			d, err := s.add(context.Background(), 1, "payments", title, content)
 			require.NoError(t, err)
 			return d.ID
 		}
@@ -57,7 +64,7 @@ func TestListPages(t *testing.T) {
 			listPage := "/" + k.path + ".html"
 
 			body := get(t, h, listPage).Body.String()
-			assert.Contains(t, body, "No "+k.path+" yet. Create one with <code>sequencer "+k.name+" create</code>.")
+			assert.Contains(t, body, "No "+k.path+" yet. Create one with <code>sequencer "+k.name+" create --project payments</code>.")
 
 			first := add("First <one>", "a")
 			second := add("Second", "b")
@@ -72,12 +79,17 @@ func TestListPages(t *testing.T) {
 			assert.Contains(t, body, secondLink)
 			assert.Less(t, strings.Index(body, secondLink), strings.Index(body, firstLink), "newest first")
 			assert.Contains(t, body, "<td>alice</td>")
+
+			// Another project's page shows none of them.
+			body = get(t, withCookie(h, &http.Cookie{Name: selectedProjectCookie, Value: "web"}), listPage).Body.String()
+			assert.NotContains(t, body, secondLink)
+			assert.Contains(t, body, "No "+k.path+" yet.")
 		})
 	}
 }
 
 func TestListPagesWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
 	for _, k := range pageKinds {
 		rec := get(t, h, "/"+k.path+".html")
 		require.Equal(t, http.StatusOK, rec.Code, k.name)
@@ -99,7 +111,7 @@ func TestDetailPages(t *testing.T) {
 			assert.NotContains(t, body, "{{")
 			assert.Contains(t, body, `<base href="/">`)
 			assert.Contains(t, body, `<h4 class="mt-2 mb-1 fw-normal">Use &lt;Postgres&gt;</h4>`)
-			assert.Contains(t, body, "#"+id+" · alice · ")
+			assert.Contains(t, body, "#"+id+" · payments · alice · ")
 			assert.Contains(t, body, `<a class="small text-decoration-none" href="`+k.path+`.html">&larr; `+k.title+`</a>`)
 			assert.Equal(t, 1, strings.Count(body, activeLink(k.path+".html")), "the sidebar should highlight the list page")
 
@@ -117,10 +129,71 @@ func TestDetailPages(t *testing.T) {
 }
 
 func TestDetailPagesWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
 	for _, k := range pageKinds {
 		rec := get(t, h, "/"+k.path+"/1")
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, k.name)
 		assert.Contains(t, rec.Body.String(), k.title+" need a database", k.name)
 	}
 }
+
+func TestProjectPicker(t *testing.T) {
+	logins := map[int64]string{1: "alice"}
+	projects := newFakeProjects(logins, "web", "payments")
+	_, err := projects.update(context.Background(), 1, "web", projectChanges{Description: ptr("The <web> site")})
+	require.NoError(t, err)
+	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil)
+	payments := `<a class="dropdown-item" href="/select-project?name=payments&amp;next=tasks.html">payments</a>`
+	web := `href="/select-project?name=web&amp;next=tasks.html" title="The &lt;web&gt; site">web</a>`
+
+	// Without a choice the first project, by name, is selected.
+	body := get(t, h, "/tasks.html").Body.String()
+	assert.Contains(t, body, `aria-expanded="false">payments</button>`)
+	assert.Contains(t, body, `<a class="dropdown-item active" aria-current="true" href="/select-project?name=payments&amp;next=tasks.html">payments</a>`)
+	assert.Contains(t, body, `<a class="dropdown-item" `+web)
+	assert.Less(t, strings.Index(body, "name=payments"), strings.Index(body, "name=web"))
+
+	body = get(t, withCookie(h, &http.Cookie{Name: selectedProjectCookie, Value: "web"}), "/tasks.html").Body.String()
+	assert.Contains(t, body, `aria-expanded="false">web</button>`)
+	assert.Contains(t, body, `<a class="dropdown-item active" aria-current="true" `+web)
+	assert.Contains(t, body, payments)
+
+	// A deleted project is no longer offered, nor selected.
+	require.NoError(t, projects.remove(context.Background(), 1, "web"))
+	body = get(t, withCookie(h, &http.Cookie{Name: selectedProjectCookie, Value: "web"}), "/tasks.html").Body.String()
+	assert.Contains(t, body, `aria-expanded="false">payments</button>`)
+	assert.NotContains(t, body, "name=web")
+}
+
+func TestPickerWithoutProjects(t *testing.T) {
+	for _, projects := range []projectStore{nil, newFakeProjects(nil)} {
+		h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, &fakeEpicStore{projects: newFakeProjects(nil)})
+		body := get(t, h, "/epics.html").Body.String()
+		assert.Contains(t, body, `aria-expanded="false">No projects</button>`)
+		assert.Contains(t, body, "Create one with <code>sequencer project create</code>")
+	}
+	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil)
+	body := get(t, h, "/decisions.html").Body.String()
+	assert.Contains(t, body, "No projects yet. Create one with: sequencer project create NAME")
+}
+
+func TestSelectProject(t *testing.T) {
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
+	for target, want := range map[string]string{
+		"/select-project?name=web&next=epics.html":          "/epics.html",
+		"/select-project?name=web":                          "/",
+		"/select-project?name=web&next=//evil.example.html": "/",
+		"/select-project?name=web&next=a/b.html":            "/",
+		"/select-project?name=web&next=https:x.html":        "/https:x.html",
+	} {
+		rec := get(t, h, target)
+		assert.Equal(t, http.StatusSeeOther, rec.Code, target)
+		assert.Equal(t, want, rec.Header().Get("Location"), target)
+		cookies := rec.Result().Cookies()
+		require.Len(t, cookies, 1, target)
+		assert.Equal(t, selectedProjectCookie, cookies[0].Name)
+		assert.Equal(t, "web", cookies[0].Value)
+	}
+}
+
+func ptr[T any](v T) *T { return &v }

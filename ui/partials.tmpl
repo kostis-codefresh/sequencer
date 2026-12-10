@@ -25,3 +25,20 @@
         </ul>
     </div>
 {{- end}}
+
+{{/* The navbar's project picker. .Projects are the active projects and
+     .Project the selected one; each link selects a project and comes back
+     to the current page (.Page, a list page on detail pages). */}}
+{{define "project-picker"}}
+            <div class="dropdown">
+                <button class="project-picker dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">{{if .Project}}{{.Project.Name}}{{else}}No projects{{end}}</button>
+                <ul class="dropdown-menu project-menu">
+                    <li><h6 class="dropdown-header">Projects</h6></li>
+                    {{- range .Projects}}
+                    <li><a class="dropdown-item{{if and $.Project (eq .Name $.Project.Name)}} active{{end}}"{{if and $.Project (eq .Name $.Project.Name)}} aria-current="true"{{end}} href="/select-project?name={{.Name}}&amp;next={{$.Page}}"{{with .Description}} title="{{.}}"{{end}}>{{.Name}}</a></li>
+                    {{- else}}
+                    <li><span class="dropdown-item-text text-muted small">Create one with <code>sequencer project create</code></span></li>
+                    {{- end}}
+                </ul>
+            </div>
+{{- end}}

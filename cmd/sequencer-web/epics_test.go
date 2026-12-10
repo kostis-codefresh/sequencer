@@ -18,10 +18,11 @@ import (
 // fakeEpicStore is an in-memory epicStore with the same rules as
 // pgEpicStore. logins maps user IDs to the logins shown as authors.
 type fakeEpicStore struct {
-	mu     sync.Mutex
-	logins map[int64]string
-	epics  []fakeEpic
-	nextID int64
+	mu       sync.Mutex
+	logins   map[int64]string
+	projects *fakeProjectStore
+	epics    []fakeEpic
+	nextID   int64
 }
 
 type fakeEpic struct {
@@ -29,12 +30,14 @@ type fakeEpic struct {
 	userID int64
 }
 
-func (s *fakeEpicStore) list(context.Context) ([]epic, error) {
+func (s *fakeEpicStore) list(_ context.Context, project string) ([]epic, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	list := []epic{}
 	for _, d := range slices.Backward(s.epics) {
-		list = append(list, d.epic)
+		if (project == "" || d.Project == project) && s.projects.active(d.Project) {
+			list = append(list, d.epic)
+		}
 	}
 	return list, nil
 }
@@ -50,15 +53,18 @@ func (s *fakeEpicStore) get(_ context.Context, id int64) (epic, error) {
 	return epic{}, errEpicNotFound
 }
 
-func (s *fakeEpicStore) add(_ context.Context, userID int64, title, content string) (epic, error) {
-	title, err := checkEpic(title, content)
+func (s *fakeEpicStore) add(_ context.Context, userID int64, project, title, content string) (epic, error) {
+	title, err := checkEpic(project, title, content)
 	if err != nil {
 		return epic{}, err
+	}
+	if !s.projects.active(project) {
+		return epic{}, errUnknownProject(project)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
-	d := epic{ID: s.nextID, Title: title, Content: content, Author: s.logins[userID], CreatedAt: time.Now().UTC()}
+	d := epic{ID: s.nextID, Project: project, Title: title, Content: content, Author: s.logins[userID], CreatedAt: time.Now().UTC()}
 	s.epics = append(s.epics, fakeEpic{d, userID})
 	return d, nil
 }
@@ -81,8 +87,10 @@ func (s *fakeEpicStore) remove(_ context.Context, userID, id int64) error {
 // API key.
 func epicsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 	t.Helper()
-	epics := &fakeEpicStore{logins: map[int64]string{1: "alice", 2: "bob"}}
-	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, epics)
+	logins := map[int64]string{1: "alice", 2: "bob"}
+	projects := newFakeProjects(logins, "payments", "argo")
+	epics := &fakeEpicStore{logins: logins, projects: projects}
+	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, nil, nil, epics)
 	aliceKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a")), "ci")
 	bobKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b")), "ci")
 	return h, aliceKey, bobKey
@@ -90,12 +98,13 @@ func epicsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 
 func createEpic(t *testing.T, h http.Handler, key, title, content string) epic {
 	t.Helper()
-	body, err := json.Marshal(map[string]string{"title": title, "content": content})
+	body, err := json.Marshal(map[string]string{"project": "payments", "title": title, "content": content})
 	require.NoError(t, err)
 	rec := apiCall(t, h, http.MethodPost, "/api/epics", key, string(body))
 	require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
 	var d epic
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &d))
+	assert.Equal(t, "payments", d.Project)
 	assert.Equal(t, "/api/epics/"+strconv.FormatInt(d.ID, 10), rec.Header().Get("Location"))
 	return d
 }
@@ -128,6 +137,10 @@ func TestEpicsAreReadableByEveryone(t *testing.T) {
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, first, got)
 
+	rec = get(t, h, "/api/epics?project=argo")
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.JSONEq(t, `{"epics":[]}`, rec.Body.String(), "only the project's epics")
+
 	for _, path := range []string{"/api/epics/999", "/api/epics/abc"} {
 		rec = get(t, h, path)
 		assert.Equal(t, http.StatusNotFound, rec.Code, path)
@@ -137,7 +150,7 @@ func TestEpicsAreReadableByEveryone(t *testing.T) {
 
 func TestCreateEpicRequiresKey(t *testing.T) {
 	h, _, _ := epicsApp(t)
-	body := `{"title":"t","content":"c"}`
+	body := `{"project":"payments","title":"t","content":"c"}`
 
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/epics", "", body))
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/epics", "seq_wrong", body))
@@ -148,10 +161,12 @@ func TestCreateEpicRequiresKey(t *testing.T) {
 func TestCreateEpicValidation(t *testing.T) {
 	h, key, _ := epicsApp(t)
 	for body, want := range map[string]string{
-		`{"title":" ","content":"c"}`:                                `{"error":"title is required"}`,
-		`{"title":"t","content":" "}`:                                `{"error":"content is required"}`,
-		`{"title":"` + strings.Repeat("a", 201) + `","content":"c"}`: `{"error":"title is longer than 200 bytes"}`,
-		`{"title":"t","content":"c","x":1}`:                          "",
+		`{"project":"payments","title":" ","content":"c"}`:                                `{"error":"title is required"}`,
+		`{"project":"payments","title":"t","content":" "}`:                                `{"error":"content is required"}`,
+		`{"project":"payments","title":"` + strings.Repeat("a", 201) + `","content":"c"}`: `{"error":"title is longer than 200 bytes"}`,
+		`{"title":"t","content":"c"}`:                                                     `{"error":"project is required"}`,
+		`{"project":"nope","title":"t","content":"c"}`:                                    `{"error":"project \"nope\" not found"}`,
+		`{"project":"payments","title":"t","content":"c","x":1}`:                          "",
 	} {
 		rec := apiCall(t, h, http.MethodPost, "/api/epics", key, body)
 		assert.Equal(t, http.StatusBadRequest, rec.Code, body)
@@ -177,7 +192,7 @@ func TestOnlyCreatorDeletesEpic(t *testing.T) {
 }
 
 func TestEpicsWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
 	for _, path := range []string{"/api/epics", "/api/epics/1"} {
 		rec := get(t, h, path)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)

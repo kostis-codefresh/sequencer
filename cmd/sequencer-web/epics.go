@@ -18,6 +18,7 @@ import (
 // its creator (Author) can delete it.
 type epic struct {
 	ID        int64     `json:"id"`
+	Project   string    `json:"project"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
@@ -26,12 +27,14 @@ type epic struct {
 
 // epicStore holds the epics of all users.
 type epicStore interface {
-	// list returns every epic, newest first.
-	list(ctx context.Context) ([]epic, error)
+	// list returns the epics of project, or of every project when it
+	// is "", newest first. Epics of inactive projects are never listed.
+	list(ctx context.Context, project string) ([]epic, error)
 	// get returns errEpicNotFound for an unknown id.
 	get(ctx context.Context, id int64) (epic, error)
-	// add creates an epic owned by userID, who must exist in users.
-	add(ctx context.Context, userID int64, title, content string) (epic, error)
+	// add creates an epic owned by userID, who must exist in users, in
+	// the active project of that name.
+	add(ctx context.Context, userID int64, project, title, content string) (epic, error)
 	// remove deletes an epic of userID's. It returns errEpicNotFound
 	// for an unknown id and errNotEpicOwner for another user's epic.
 	remove(ctx context.Context, userID, id int64) error
@@ -48,9 +51,11 @@ type errInvalidEpic struct{ msg string }
 
 func (e errInvalidEpic) Error() string { return e.msg }
 
-func checkEpic(title, content string) (string, error) {
+func checkEpic(project, title, content string) (string, error) {
 	title = strings.TrimSpace(title)
 	switch {
+	case project == "":
+		return "", errInvalidEpic{"project is required"}
 	case title == "":
 		return "", errInvalidEpic{"title is required"}
 	case len(title) > maxTitleLen:
@@ -66,17 +71,18 @@ type pgEpicStore struct {
 	pool *pgxpool.Pool
 }
 
-const selectEpics = `SELECT d.id, d.title, d.content, u.login, d.created_at
-	FROM epics d JOIN users u ON u.id = d.user_id`
+const selectEpics = `SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+	FROM epics d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`
 
 func scanEpic(row pgx.CollectableRow) (epic, error) {
 	var d epic
-	err := row.Scan(&d.ID, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
+	err := row.Scan(&d.ID, &d.Project, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
 	return d, err
 }
 
-func (s pgEpicStore) list(ctx context.Context) ([]epic, error) {
-	rows, _ := s.pool.Query(ctx, selectEpics+` ORDER BY d.created_at DESC, d.id DESC`)
+func (s pgEpicStore) list(ctx context.Context, project string) ([]epic, error) {
+	rows, _ := s.pool.Query(ctx, selectEpics+` WHERE p.active AND ($1 = '' OR p.name = $1)
+		ORDER BY d.created_at DESC, d.id DESC`, project)
 	return pgx.CollectRows(rows, scanEpic)
 }
 
@@ -89,19 +95,25 @@ func (s pgEpicStore) get(ctx context.Context, id int64) (epic, error) {
 	return d, err
 }
 
-func (s pgEpicStore) add(ctx context.Context, userID int64, title, content string) (epic, error) {
-	title, err := checkEpic(title, content)
+func (s pgEpicStore) add(ctx context.Context, userID int64, project, title, content string) (epic, error) {
+	title, err := checkEpic(project, title, content)
 	if err != nil {
 		return epic{}, err
 	}
 	rows, _ := s.pool.Query(ctx,
 		`WITH d AS (
-			INSERT INTO epics (user_id, title, content) VALUES ($1, $2, $3)
-			RETURNING id, user_id, title, content, created_at
+			INSERT INTO epics (user_id, project_id, title, content)
+			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
+			RETURNING id, user_id, project_id, title, content, created_at
 		)
-		SELECT d.id, d.title, d.content, u.login, d.created_at FROM d JOIN users u ON u.id = d.user_id`,
-		userID, title, content)
-	return pgx.CollectExactlyOneRow(rows, scanEpic)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		userID, project, title, content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanEpic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return epic{}, errUnknownProject(project)
+	}
+	return d, err
 }
 
 func (s pgEpicStore) remove(ctx context.Context, userID, id int64) error {
@@ -123,15 +135,19 @@ func (s pgEpicStore) remove(ctx context.Context, userID, id int64) error {
 func addEpicAPIRoutes(mux *http.ServeMux, epics epicStore) {
 	mux.HandleFunc("POST /api/epics", withEpics(epics, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
+			Project string `json:"project"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := epics.add(r.Context(), apiUser(r), req.Title, req.Content)
+		d, err := epics.add(r.Context(), apiUser(r), req.Project, req.Title, req.Content)
 		var invalid errInvalidEpic
+		var unknown errInvalidProject
 		switch {
+		case errors.As(err, &unknown):
+			writeError(w, http.StatusBadRequest, unknown.Error())
 		case errors.As(err, &invalid):
 			writeError(w, http.StatusBadRequest, invalid.Error())
 		case err != nil:
@@ -169,7 +185,7 @@ func addEpicAPIRoutes(mux *http.ServeMux, epics epicStore) {
 // than the "/api/" catch-all, so requireAPIKey never sees these requests.
 func registerPublicEpicRoutes(mux *http.ServeMux, epics epicStore) {
 	mux.HandleFunc("GET /api/epics", withEpics(epics, func(w http.ResponseWriter, r *http.Request) {
-		list, err := epics.list(r.Context())
+		list, err := epics.list(r.Context(), r.FormValue("project"))
 		if err != nil {
 			log.Printf("listing epics: %v", err)
 			writeError(w, http.StatusInternalServerError, "could not list epics, try again")
@@ -208,14 +224,18 @@ func withEpics(epics epicStore, next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// epicsSection fills data with every epic, for the list page, or
-// with why they cannot be shown.
+// epicsSection fills data with the selected project's epics, for the
+// list page, or with why they cannot be shown.
 func epicsSection(r *http.Request, epics epicStore, data *pageData) {
-	if epics == nil {
+	switch {
+	case epics == nil:
 		data.Error = "Epics need a database (DATABASE_URL is not set)."
 		return
+	case data.Project == nil:
+		data.Error = noProjects
+		return
 	}
-	list, err := epics.list(r.Context())
+	list, err := epics.list(r.Context(), data.Project.Name)
 	if err != nil {
 		log.Printf("listing epics: %v", err)
 		data.Error = "Could not load epics, try again."

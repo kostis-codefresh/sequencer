@@ -20,7 +20,7 @@ func newRootCmd() *cobra.Command {
 	var opts options
 	cmd := &cobra.Command{
 		Use:          "sequencer",
-		Short:        "Run and manage sequencer tasks, decisions, specs and epics",
+		Short:        "Run and manage sequencer tasks, projects, decisions, specs and epics",
 		SilenceUsage: true,
 	}
 	cmd.PersistentFlags().StringVar(&opts.server, "server", cmp.Or(os.Getenv("SEQUENCER_URL"), defaultServer),
@@ -29,6 +29,7 @@ func newRootCmd() *cobra.Command {
 		"API key, created on the server's API keys page (env SEQUENCER_API_KEY)")
 	cmd.AddCommand(
 		newTaskCmd(),
+		newProjectCmd(&opts),
 		newDecisionCmd(&opts),
 		newSpecCmd(&opts),
 		newEpicCmd(&opts),

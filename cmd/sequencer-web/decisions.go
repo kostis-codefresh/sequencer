@@ -20,6 +20,7 @@ const maxTitleLen = 200
 // its creator (Author) can delete it.
 type decision struct {
 	ID        int64     `json:"id"`
+	Project   string    `json:"project"`
 	Title     string    `json:"title"`
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
@@ -28,12 +29,14 @@ type decision struct {
 
 // decisionStore holds the decisions of all users.
 type decisionStore interface {
-	// list returns every decision, newest first.
-	list(ctx context.Context) ([]decision, error)
+	// list returns the decisions of project, or of every project when it
+	// is "", newest first. Decisions of inactive projects are never listed.
+	list(ctx context.Context, project string) ([]decision, error)
 	// get returns errDecisionNotFound for an unknown id.
 	get(ctx context.Context, id int64) (decision, error)
-	// add creates a decision owned by userID, who must exist in users.
-	add(ctx context.Context, userID int64, title, content string) (decision, error)
+	// add creates a decision owned by userID, who must exist in users, in
+	// the active project of that name.
+	add(ctx context.Context, userID int64, project, title, content string) (decision, error)
 	// remove deletes a decision of userID's. It returns errDecisionNotFound
 	// for an unknown id and errNotDecisionOwner for another user's decision.
 	remove(ctx context.Context, userID, id int64) error
@@ -50,9 +53,11 @@ type errInvalidDecision struct{ msg string }
 
 func (e errInvalidDecision) Error() string { return e.msg }
 
-func checkDecision(title, content string) (string, error) {
+func checkDecision(project, title, content string) (string, error) {
 	title = strings.TrimSpace(title)
 	switch {
+	case project == "":
+		return "", errInvalidDecision{"project is required"}
 	case title == "":
 		return "", errInvalidDecision{"title is required"}
 	case len(title) > maxTitleLen:
@@ -68,17 +73,18 @@ type pgDecisionStore struct {
 	pool *pgxpool.Pool
 }
 
-const selectDecisions = `SELECT d.id, d.title, d.content, u.login, d.created_at
-	FROM decisions d JOIN users u ON u.id = d.user_id`
+const selectDecisions = `SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+	FROM decisions d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`
 
 func scanDecision(row pgx.CollectableRow) (decision, error) {
 	var d decision
-	err := row.Scan(&d.ID, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
+	err := row.Scan(&d.ID, &d.Project, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
 	return d, err
 }
 
-func (s pgDecisionStore) list(ctx context.Context) ([]decision, error) {
-	rows, _ := s.pool.Query(ctx, selectDecisions+` ORDER BY d.created_at DESC, d.id DESC`)
+func (s pgDecisionStore) list(ctx context.Context, project string) ([]decision, error) {
+	rows, _ := s.pool.Query(ctx, selectDecisions+` WHERE p.active AND ($1 = '' OR p.name = $1)
+		ORDER BY d.created_at DESC, d.id DESC`, project)
 	return pgx.CollectRows(rows, scanDecision)
 }
 
@@ -91,19 +97,25 @@ func (s pgDecisionStore) get(ctx context.Context, id int64) (decision, error) {
 	return d, err
 }
 
-func (s pgDecisionStore) add(ctx context.Context, userID int64, title, content string) (decision, error) {
-	title, err := checkDecision(title, content)
+func (s pgDecisionStore) add(ctx context.Context, userID int64, project, title, content string) (decision, error) {
+	title, err := checkDecision(project, title, content)
 	if err != nil {
 		return decision{}, err
 	}
 	rows, _ := s.pool.Query(ctx,
 		`WITH d AS (
-			INSERT INTO decisions (user_id, title, content) VALUES ($1, $2, $3)
-			RETURNING id, user_id, title, content, created_at
+			INSERT INTO decisions (user_id, project_id, title, content)
+			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
+			RETURNING id, user_id, project_id, title, content, created_at
 		)
-		SELECT d.id, d.title, d.content, u.login, d.created_at FROM d JOIN users u ON u.id = d.user_id`,
-		userID, title, content)
-	return pgx.CollectExactlyOneRow(rows, scanDecision)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		userID, project, title, content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanDecision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return decision{}, errUnknownProject(project)
+	}
+	return d, err
 }
 
 func (s pgDecisionStore) remove(ctx context.Context, userID, id int64) error {
@@ -121,14 +133,18 @@ func (s pgDecisionStore) remove(ctx context.Context, userID, id int64) error {
 	return errDecisionNotFound
 }
 
-// decisionsSection fills data with every decision, for the list page, or
-// with why they cannot be shown.
+// decisionsSection fills data with the selected project's decisions, for the
+// list page, or with why they cannot be shown.
 func decisionsSection(r *http.Request, decisions decisionStore, data *pageData) {
-	if decisions == nil {
+	switch {
+	case decisions == nil:
 		data.Error = "Decisions need a database (DATABASE_URL is not set)."
 		return
+	case data.Project == nil:
+		data.Error = noProjects
+		return
 	}
-	list, err := decisions.list(r.Context())
+	list, err := decisions.list(r.Context(), data.Project.Name)
 	if err != nil {
 		log.Printf("listing decisions: %v", err)
 		data.Error = "Could not load decisions, try again."

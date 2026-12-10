@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const aSpec = `{"id":7,"title":"Use Postgres","content":"# Use Postgres\n\nBecause.","author":"alice","created_at":"2026-12-08T10:00:00Z"}`
+const aSpec = `{"id":7,"project":"payments","title":"Use Postgres","content":"# Use Postgres\n\nBecause.","author":"alice","created_at":"2026-12-08T10:00:00Z"}`
 
 func TestSpecList(t *testing.T) {
 	s := newStubServer(t, http.StatusOK, `{"specs":[`+aSpec+`]}`)
@@ -19,8 +19,12 @@ func TestSpecList(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "GET /api/specs", s.method+" "+s.path)
 	assert.Empty(t, s.auth, "listing should not need a key")
-	assert.Contains(t, out, "ID   TITLE")
-	assert.Regexp(t, `7\s+Use Postgres\s+alice\s+2026-12-08`, out)
+	assert.Contains(t, out, "ID   PROJECT    TITLE")
+	assert.Regexp(t, `7\s+payments\s+Use Postgres\s+alice\s+2026-12-08`, out)
+
+	_, err = run(t, "", "spec", "list", "--project", "a b", "--server", s.URL)
+	require.NoError(t, err)
+	assert.Equal(t, "GET /api/specs?project=a+b", s.method+" "+s.path+"?"+s.query)
 }
 
 func TestSpecGet(t *testing.T) {
@@ -28,7 +32,7 @@ func TestSpecGet(t *testing.T) {
 	out, err := run(t, "", "spec", "get", "7", "--server", s.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "GET /api/specs/7", s.method+" "+s.path)
-	assert.Contains(t, out, "Title:   Use Postgres\nAuthor:  alice\n")
+	assert.Contains(t, out, "Title:   Use Postgres\nProject: payments\nAuthor:  alice\n")
 	assert.Contains(t, out, "\n\n# Use Postgres\n\nBecause.\n")
 
 	_, err = run(t, "", "spec", "get", "../keys", "--server", s.URL)
@@ -50,7 +54,7 @@ func TestSpecCreate(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubServer(t, http.StatusCreated, aSpec)
-			args := append([]string{"spec", "create", "--title", "Use Postgres", "--server", s.URL, "--api-key", "seq_k"}, tc.args...)
+			args := append([]string{"spec", "create", "--project", "payments", "--title", "Use Postgres", "--server", s.URL, "--api-key", "seq_k"}, tc.args...)
 			out, err := run(t, tc.stdin, args...)
 			require.NoError(t, err)
 			assert.Equal(t, "spec 7 created\n", out)
@@ -59,7 +63,7 @@ func TestSpecCreate(t *testing.T) {
 			assert.Equal(t, "application/json", s.contentType)
 			var body map[string]string
 			require.NoError(t, json.Unmarshal([]byte(s.body), &body))
-			assert.Equal(t, map[string]string{"title": "Use Postgres", "content": tc.wantContent}, body)
+			assert.Equal(t, map[string]string{"project": "payments", "title": "Use Postgres", "content": tc.wantContent}, body)
 		})
 	}
 }
@@ -67,17 +71,23 @@ func TestSpecCreate(t *testing.T) {
 func TestSpecCreateErrors(t *testing.T) {
 	s := newStubServer(t, http.StatusBadRequest, `{"error":"content is required"}`)
 	t.Setenv("SEQUENCER_API_KEY", "")
+	t.Setenv("SEQUENCER_PROJECT", "")
 
 	_, err := run(t, "x", "spec", "create", "--title", "t", "--server", s.URL)
 	require.ErrorIs(t, err, errNoAPIKey)
 	assert.Empty(t, s.method, "no request should be sent without a key")
 
+	_, err = run(t, "x", "spec", "create", "--title", "t", "--server", s.URL, "--api-key", "k")
+	require.ErrorIs(t, err, errNoProject)
+	assert.Empty(t, s.method, "no request should be sent without a project")
+
 	_, err = run(t, "x", "spec", "create", "--server", s.URL, "--api-key", "k")
 	require.ErrorContains(t, err, `required flag(s) "title" not set`)
 
-	_, err = run(t, "", "spec", "create", "--title", "t", "-f", "/does/not/exist.md", "--server", s.URL, "--api-key", "k")
+	_, err = run(t, "", "spec", "create", "--project", "p", "--title", "t", "-f", "/does/not/exist.md", "--server", s.URL, "--api-key", "k")
 	require.ErrorContains(t, err, "no such file")
 
+	t.Setenv("SEQUENCER_PROJECT", "payments")
 	_, err = run(t, " ", "spec", "create", "--title", "t", "--server", s.URL, "--api-key", "k")
 	require.EqualError(t, err, "server: content is required (HTTP 400)")
 }

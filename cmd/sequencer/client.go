@@ -81,3 +81,5 @@ func readContent(stdin io.Reader, file string) (string, error) {
 }
 
 var errNoAPIKey = errors.New("an API key is required: set SEQUENCER_API_KEY or pass --api-key")
+
+var errNoProject = errors.New("a project is required: set SEQUENCER_PROJECT or pass --project")
