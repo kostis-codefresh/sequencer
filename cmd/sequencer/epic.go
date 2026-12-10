@@ -32,6 +32,7 @@ func newEpicCmd(opts *options) *cobra.Command {
 		newEpicListCmd(opts),
 		newEpicGetCmd(opts),
 		newEpicCreateCmd(opts),
+		newEpicUpdateCmd(opts),
 		newEpicDeleteCmd(opts),
 	)
 	return cmd
@@ -118,6 +119,52 @@ func newEpicCreateCmd(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&title, "title", "", "title of the epic (required)")
 	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the epic's content; "-" or omitted reads stdin`)
 	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newEpicUpdateCmd(opts *options) *cobra.Command {
+	var title, file string
+	cmd := &cobra.Command{
+		Use:   "update <id> [--title TITLE] [-f FILE]",
+		Short: "Change the title or content of an epic you created; only the flags given change",
+		Example: `  sequencer epic update 7 --title "Use Postgres 17"
+  sequencer epic update 7 -f epic-007.md
+  cat epic-007.md | sequencer epic update 7 -f -`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			id, err := epicID(args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]string{}
+			if cmd.Flags().Changed("title") {
+				body["title"] = title
+			}
+			// Unlike create, stdin is read only with "-f -", so a title
+			// change never waits for input.
+			if cmd.Flags().Changed("filename") {
+				content, err := readContent(cmd.InOrStdin(), file)
+				if err != nil {
+					return err
+				}
+				body["content"] = content
+			}
+			if len(body) == 0 {
+				return fmt.Errorf("nothing to change: give --title or -f")
+			}
+			var d epicDoc
+			if err := newAPIClient(opts).do(http.MethodPatch, "/api/epics/"+id, body, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "epic %d updated\n", d.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "new title of the epic")
+	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the epic's new content; "-" reads stdin`)
 	return cmd
 }
 

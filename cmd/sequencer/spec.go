@@ -32,6 +32,7 @@ func newSpecCmd(opts *options) *cobra.Command {
 		newSpecListCmd(opts),
 		newSpecGetCmd(opts),
 		newSpecCreateCmd(opts),
+		newSpecUpdateCmd(opts),
 		newSpecDeleteCmd(opts),
 	)
 	return cmd
@@ -118,6 +119,52 @@ func newSpecCreateCmd(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&title, "title", "", "title of the spec (required)")
 	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the spec's content; "-" or omitted reads stdin`)
 	_ = cmd.MarkFlagRequired("title")
+	return cmd
+}
+
+func newSpecUpdateCmd(opts *options) *cobra.Command {
+	var title, file string
+	cmd := &cobra.Command{
+		Use:   "update <id> [--title TITLE] [-f FILE]",
+		Short: "Change the title or content of a spec you created; only the flags given change",
+		Example: `  sequencer spec update 7 --title "Use Postgres 17"
+  sequencer spec update 7 -f spec-007.md
+  cat spec-007.md | sequencer spec update 7 -f -`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if opts.apiKey == "" {
+				return errNoAPIKey
+			}
+			id, err := specID(args[0])
+			if err != nil {
+				return err
+			}
+			body := map[string]string{}
+			if cmd.Flags().Changed("title") {
+				body["title"] = title
+			}
+			// Unlike create, stdin is read only with "-f -", so a title
+			// change never waits for input.
+			if cmd.Flags().Changed("filename") {
+				content, err := readContent(cmd.InOrStdin(), file)
+				if err != nil {
+					return err
+				}
+				body["content"] = content
+			}
+			if len(body) == 0 {
+				return fmt.Errorf("nothing to change: give --title or -f")
+			}
+			var d specDoc
+			if err := newAPIClient(opts).do(http.MethodPatch, "/api/specs/"+id, body, &d); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "spec %d updated\n", d.ID)
+			return err
+		},
+	}
+	cmd.Flags().StringVar(&title, "title", "", "new title of the spec")
+	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the spec's new content; "-" reads stdin`)
 	return cmd
 }
 

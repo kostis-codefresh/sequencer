@@ -44,21 +44,21 @@
                 <table class="gcp-table">
                     <thead>
                         <tr>
-                            <th>When</th>
-                            <th>Who</th>
+                            <th>Item</th>
                             <th>Action</th>
                             <th>Type</th>
-                            <th>Item</th>
+                            <th>Who</th>
+                            <th>When</th>
                         </tr>
                     </thead>
                     <tbody>
                         {{range $e := .Events}}
                         <tr{{if .Href}} class="row-link"{{end}}>
-                            <td>{{.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</td>
-                            <td>{{.Author}}</td>
+                            <td>{{with .Href}}<a class="stretched-link" href="{{.}}">{{$e.Title}}</a>{{else}}{{.Title}}{{end}}</td>
                             <td><span class="badge {{if eq .Action "created"}}bg-success-subtle text-success-emphasis{{else if eq .Action "deleted"}}bg-danger-subtle text-danger-emphasis{{else}}bg-primary-subtle text-primary-emphasis{{end}}">{{.Action}}</span></td>
                             <td>{{.Kind}}</td>
-                            <td>{{with .Href}}<a class="stretched-link" href="{{.}}">{{$e.Title}}</a>{{else}}{{.Title}}{{end}}</td>
+                            <td>{{.Author}}</td>
+                            <td>{{.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</td>
                         </tr>
                         {{else}}
                         <tr><td colspan="5" class="text-muted">No activity yet.</td></tr>

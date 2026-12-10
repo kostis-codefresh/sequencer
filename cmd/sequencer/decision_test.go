@@ -144,3 +144,47 @@ func TestDecisionDelete(t *testing.T) {
 	_, err = run(t, "", "decision", "delete", "7", "--server", forbidden.URL)
 	require.EqualError(t, err, "server: only the creator can delete a decision (HTTP 403)")
 }
+
+func TestDecisionUpdate(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "decision.md")
+	require.NoError(t, os.WriteFile(file, []byte("# From file\n"), 0o600))
+
+	for name, tc := range map[string]struct {
+		stdin string
+		args  []string
+		want  map[string]string
+	}{
+		"title only":      {"ignored", []string{"--title", "New"}, map[string]string{"title": "New"}},
+		"file":            {"ignored", []string{"-f", file}, map[string]string{"content": "# From file\n"}},
+		"stdin and title": {"# From stdin\n", []string{"--title", "New", "-f", "-"}, map[string]string{"title": "New", "content": "# From stdin\n"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStubServer(t, http.StatusOK, aDecision)
+			args := append([]string{"decision", "update", "7", "--server", s.URL, "--api-key", "seq_k"}, tc.args...)
+			out, err := run(t, tc.stdin, args...)
+			require.NoError(t, err)
+			assert.Equal(t, "decision 7 updated\n", out)
+			assert.Equal(t, "PATCH /api/decisions/7", s.method+" "+s.path)
+			assert.Equal(t, "Bearer seq_k", s.auth)
+			var body map[string]string
+			require.NoError(t, json.Unmarshal([]byte(s.body), &body))
+			assert.Equal(t, tc.want, body)
+		})
+	}
+}
+
+func TestDecisionUpdateErrors(t *testing.T) {
+	s := newStubServer(t, http.StatusForbidden, `{"error":"only the creator can change or delete a decision"}`)
+	t.Setenv("SEQUENCER_API_KEY", "")
+
+	_, err := run(t, "", "decision", "update", "7", "--title", "t", "--server", s.URL)
+	require.ErrorIs(t, err, errNoAPIKey)
+	_, err = run(t, "", "decision", "update", "7", "--server", s.URL, "--api-key", "k")
+	require.EqualError(t, err, "nothing to change: give --title or -f")
+	_, err = run(t, "", "decision", "update", "x", "--title", "t", "--server", s.URL, "--api-key", "k")
+	require.EqualError(t, err, `invalid decision ID "x": must be a positive number`)
+	assert.Empty(t, s.method, "no request should be sent")
+
+	_, err = run(t, "", "decision", "update", "7", "--title", "t", "--server", s.URL, "--api-key", "k")
+	require.EqualError(t, err, "server: only the creator can change or delete a decision (HTTP 403)")
+}
