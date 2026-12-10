@@ -38,11 +38,14 @@ type epicStore interface {
 	// remove deletes an epic of userID's. It returns errEpicNotFound
 	// for an unknown id and errNotEpicOwner for another user's epic.
 	remove(ctx context.Context, userID, id int64) error
+	// update changes the title and content given in c of an epic of
+	// userID's, with the errors of remove.
+	update(ctx context.Context, userID, id int64, c epicChanges) (epic, error)
 }
 
 var (
 	errEpicNotFound = errors.New("epic not found")
-	errNotEpicOwner = errors.New("only the creator can delete an epic")
+	errNotEpicOwner = errors.New("only the creator can change or delete an epic")
 )
 
 // errInvalidEpic is an epic that cannot be created; its message is
@@ -66,7 +69,36 @@ func checkEpic(project, title, content string) (string, error) {
 	return title, nil
 }
 
-// pgEpicStore keeps epics in the epics table.
+// epicChanges are the fields an update sets; nil fields keep their value.
+type epicChanges struct {
+	Title   *string `json:"title"`
+	Content *string `json:"content"`
+}
+
+// checkEpicChanges trims a new title and rejects blank fields and changes
+// that set nothing.
+func checkEpicChanges(c epicChanges) (epicChanges, error) {
+	if c.Title == nil && c.Content == nil {
+		return c, errInvalidEpic{"nothing to update: give a title or content"}
+	}
+	if c.Title != nil {
+		title := strings.TrimSpace(*c.Title)
+		switch {
+		case title == "":
+			return c, errInvalidEpic{"title is required"}
+		case len(title) > maxTitleLen:
+			return c, errInvalidEpic{fmt.Sprintf("title is longer than %d bytes", maxTitleLen)}
+		}
+		c.Title = &title
+	}
+	if c.Content != nil && strings.TrimSpace(*c.Content) == "" {
+		return c, errInvalidEpic{"content is required"}
+	}
+	return c, nil
+}
+
+// pgEpicStore keeps epics in the epics table. Every change also records an
+// event (see events.go) in the same statement.
 type pgEpicStore struct {
 	pool *pgxpool.Pool
 }
@@ -105,6 +137,9 @@ func (s pgEpicStore) add(ctx context.Context, userID int64, project, title, cont
 			INSERT INTO epics (user_id, project_id, title, content)
 			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
 			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'epic', 'created', id, title FROM d
 		)
 		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
 		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
@@ -117,10 +152,47 @@ func (s pgEpicStore) add(ctx context.Context, userID int64, project, title, cont
 }
 
 func (s pgEpicStore) remove(ctx context.Context, userID, id int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM epics WHERE id = $1 AND user_id = $2`, id, userID)
+	tag, err := s.pool.Exec(ctx,
+		`WITH d AS (
+			DELETE FROM epics WHERE id = $1 AND user_id = $2
+			RETURNING user_id, project_id, id, title
+		)
+		INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+		SELECT user_id, project_id, 'epic', 'deleted', id, title FROM d`,
+		id, userID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
+	return s.whyNotChanged(ctx, id)
+}
+
+func (s pgEpicStore) update(ctx context.Context, userID, id int64, c epicChanges) (epic, error) {
+	c, err := checkEpicChanges(c)
+	if err != nil {
+		return epic{}, err
+	}
+	rows, _ := s.pool.Query(ctx,
+		`WITH d AS (
+			UPDATE epics SET title = COALESCE($3, title), content = COALESCE($4, content)
+			WHERE id = $1 AND user_id = $2
+			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'epic', 'updated', id, title FROM d
+		)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		id, userID, c.Title, c.Content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanEpic)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return epic{}, s.whyNotChanged(ctx, id)
+	}
+	return d, err
+}
+
+// whyNotChanged tells why an update or remove of id by its creator matched
+// no row: another user's epic, or none at all.
+func (s pgEpicStore) whyNotChanged(ctx context.Context, id int64) error {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM epics WHERE id = $1)`, id).Scan(&exists); err != nil {
 		return err
@@ -156,6 +228,33 @@ func addEpicAPIRoutes(mux *http.ServeMux, epics epicStore) {
 		default:
 			w.Header().Set("Location", "/api/epics/"+strconv.FormatInt(d.ID, 10))
 			writeJSON(w, http.StatusCreated, d)
+		}
+	}))
+
+	mux.HandleFunc("PATCH /api/epics/{id}", withEpics(epics, func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errEpicNotFound.Error())
+			return
+		}
+		var c epicChanges
+		if !decodeJSON(w, r, &c) {
+			return
+		}
+		d, err := epics.update(r.Context(), apiUser(r), id, c)
+		var invalid errInvalidEpic
+		switch {
+		case errors.As(err, &invalid):
+			writeError(w, http.StatusBadRequest, invalid.Error())
+		case errors.Is(err, errEpicNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errNotEpicOwner):
+			writeError(w, http.StatusForbidden, err.Error())
+		case err != nil:
+			log.Printf("updating an epic: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not update the epic, try again")
+		default:
+			writeJSON(w, http.StatusOK, d)
 		}
 	}))
 

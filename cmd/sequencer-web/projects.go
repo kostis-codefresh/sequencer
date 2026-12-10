@@ -97,7 +97,8 @@ func trimChanges(c projectChanges) (projectChanges, error) {
 	return c, nil
 }
 
-// pgProjectStore keeps projects in the projects table.
+// pgProjectStore keeps projects in the projects table. Every change also
+// records an event (see events.go) in the same statement.
 type pgProjectStore struct {
 	pool *pgxpool.Pool
 }
@@ -142,6 +143,9 @@ func (s pgProjectStore) add(ctx context.Context, userID int64, p project) (proje
 		`WITH p AS (
 			INSERT INTO projects (user_id, name, description, repo_url, website) VALUES ($1, $2, $3, $4, $5)
 			RETURNING *
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, id, 'project', 'created', id, name FROM p
 		)
 		SELECT `+projectColumns+` FROM p JOIN users u ON u.id = p.user_id`,
 		userID, name, strings.TrimSpace(p.Description), strings.TrimSpace(p.RepoURL), strings.TrimSpace(p.Website))
@@ -166,6 +170,9 @@ func (s pgProjectStore) update(ctx context.Context, userID int64, name string, c
 				website = COALESCE($6, website)
 			WHERE name = $1 AND active AND user_id = $2
 			RETURNING *
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, id, 'project', 'updated', id, name FROM p
 		)
 		SELECT `+projectColumns+` FROM p JOIN users u ON u.id = p.user_id`,
 		name, userID, c.Name, c.Description, c.RepoURL, c.Website)
@@ -180,7 +187,14 @@ func (s pgProjectStore) update(ctx context.Context, userID int64, name string, c
 }
 
 func (s pgProjectStore) remove(ctx context.Context, userID int64, name string) error {
-	tag, err := s.pool.Exec(ctx, `UPDATE projects SET active = false WHERE name = $1 AND active AND user_id = $2`, name, userID)
+	tag, err := s.pool.Exec(ctx,
+		`WITH p AS (
+			UPDATE projects SET active = false WHERE name = $1 AND active AND user_id = $2
+			RETURNING user_id, id, name
+		)
+		INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+		SELECT user_id, id, 'project', 'deleted', id, name FROM p`,
+		name, userID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}

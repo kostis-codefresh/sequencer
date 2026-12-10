@@ -112,6 +112,33 @@ func newAPIHandler(tasks *taskStore, projects projectStore, decisions decisionSt
 		}
 	}))
 
+	mux.HandleFunc("PATCH /api/decisions/{id}", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errDecisionNotFound.Error())
+			return
+		}
+		var c decisionChanges
+		if !decodeJSON(w, r, &c) {
+			return
+		}
+		d, err := decisions.update(r.Context(), apiUser(r), id, c)
+		var invalid errInvalidDecision
+		switch {
+		case errors.As(err, &invalid):
+			writeError(w, http.StatusBadRequest, invalid.Error())
+		case errors.Is(err, errDecisionNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errNotDecisionOwner):
+			writeError(w, http.StatusForbidden, err.Error())
+		case err != nil:
+			log.Printf("updating a decision: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not update the decision, try again")
+		default:
+			writeJSON(w, http.StatusOK, d)
+		}
+	}))
+
 	mux.HandleFunc("DELETE /api/decisions/{id}", withDecisions(decisions, func(w http.ResponseWriter, r *http.Request) {
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil {

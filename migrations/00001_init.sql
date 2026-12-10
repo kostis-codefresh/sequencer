@@ -73,10 +73,28 @@ CREATE TABLE epics (
 
 CREATE INDEX epics_project_id ON epics (project_id);
 
+-- events is the audit history shown on the Pulse page: who created, updated
+-- or deleted a project, decision, spec or epic, and when. item_id has no
+-- foreign key because the item may be deleted; title is its title (a
+-- project's name) at the time of the event.
+CREATE TABLE events (
+    id         BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id    BIGINT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    project_id BIGINT NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+    kind       TEXT NOT NULL CHECK (kind IN ('project', 'decision', 'spec', 'epic')),
+    action     TEXT NOT NULL CHECK (action IN ('created', 'updated', 'deleted')),
+    item_id    BIGINT NOT NULL,
+    title      TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX events_project_id ON events (project_id, created_at DESC);
+
 -- +goose Down
-DROP TABLE epics;
-DROP TABLE specs;
-DROP TABLE decisions;
-DROP TABLE api_keys;
-DROP TABLE projects;
-DROP TABLE users;
+DROP TABLE IF EXISTS events;
+DROP TABLE IF EXISTS epics;
+DROP TABLE IF EXISTS specs;
+DROP TABLE IF EXISTS decisions;
+DROP TABLE IF EXISTS api_keys;
+DROP TABLE IF EXISTS projects;
+DROP TABLE IF EXISTS users;

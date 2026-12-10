@@ -39,6 +39,8 @@ type pageData struct {
 	Decisions []decision
 	Specs     []spec
 	Epics     []epic
+	// The Pulse page's history of the selected project.
+	Events []event
 	// The item a detail page shows, and its markdown rendered.
 	Decision *decision
 	Spec     *spec
@@ -83,10 +85,11 @@ func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 // newHandler serves the dashboard. The API keys page and its endpoints need a
 // GitHub login; without the OAuth settings in cfg nobody can log in, so they
 // are unreachable, unless cfg.AuthDisabled opens them to everyone. db and keys
-// and the decision, spec and epic stores are nil when DATABASE_URL is not set;
+// and the decision, spec, epic and event stores are nil when DATABASE_URL is not set;
 // /readyz then reports the database as down, API keys can be neither created
-// nor used, and the decision, spec and epic routes answer 503.
-func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
+// nor used, the decision, spec and epic routes answer 503, and the Pulse page
+// (events) says it needs a database.
+func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore, events eventStore) http.Handler {
 	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"link": link}).ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
@@ -148,6 +151,8 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 			specsSection(r, specs, &data)
 		case "epics.html":
 			epicsSection(r, epics, &data)
+		case "pulse.html":
+			eventsSection(r, events, &data)
 		}
 		execute(w, name, data)
 	}
@@ -306,9 +311,9 @@ func main() {
 func handlerFromEnv(cfg authConfig) http.Handler {
 	pool := dbFromEnv()
 	if pool == nil {
-		return newHandler(cfg, nil, nil, nil, nil, nil, nil)
+		return newHandler(cfg, nil, nil, nil, nil, nil, nil, nil)
 	}
-	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgProjectStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool})
+	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgProjectStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool}, pgEventStore{pool: pool})
 }
 
 // dbFromEnv opens the pool for DATABASE_URL, or returns nil when it is unset.

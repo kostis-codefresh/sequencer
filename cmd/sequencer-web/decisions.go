@@ -40,11 +40,14 @@ type decisionStore interface {
 	// remove deletes a decision of userID's. It returns errDecisionNotFound
 	// for an unknown id and errNotDecisionOwner for another user's decision.
 	remove(ctx context.Context, userID, id int64) error
+	// update changes the title and content given in c of a decision of
+	// userID's, with the errors of remove.
+	update(ctx context.Context, userID, id int64, c decisionChanges) (decision, error)
 }
 
 var (
 	errDecisionNotFound = errors.New("decision not found")
-	errNotDecisionOwner = errors.New("only the creator can delete a decision")
+	errNotDecisionOwner = errors.New("only the creator can change or delete a decision")
 )
 
 // errInvalidDecision is a decision that cannot be created; its message is
@@ -68,7 +71,36 @@ func checkDecision(project, title, content string) (string, error) {
 	return title, nil
 }
 
-// pgDecisionStore keeps decisions in the decisions table.
+// decisionChanges are the fields an update sets; nil fields keep their value.
+type decisionChanges struct {
+	Title   *string `json:"title"`
+	Content *string `json:"content"`
+}
+
+// checkDecisionChanges trims a new title and rejects blank fields and changes
+// that set nothing.
+func checkDecisionChanges(c decisionChanges) (decisionChanges, error) {
+	if c.Title == nil && c.Content == nil {
+		return c, errInvalidDecision{"nothing to update: give a title or content"}
+	}
+	if c.Title != nil {
+		title := strings.TrimSpace(*c.Title)
+		switch {
+		case title == "":
+			return c, errInvalidDecision{"title is required"}
+		case len(title) > maxTitleLen:
+			return c, errInvalidDecision{fmt.Sprintf("title is longer than %d bytes", maxTitleLen)}
+		}
+		c.Title = &title
+	}
+	if c.Content != nil && strings.TrimSpace(*c.Content) == "" {
+		return c, errInvalidDecision{"content is required"}
+	}
+	return c, nil
+}
+
+// pgDecisionStore keeps decisions in the decisions table. Every change also records an
+// event (see events.go) in the same statement.
 type pgDecisionStore struct {
 	pool *pgxpool.Pool
 }
@@ -107,6 +139,9 @@ func (s pgDecisionStore) add(ctx context.Context, userID int64, project, title, 
 			INSERT INTO decisions (user_id, project_id, title, content)
 			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
 			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'decision', 'created', id, title FROM d
 		)
 		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
 		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
@@ -119,10 +154,47 @@ func (s pgDecisionStore) add(ctx context.Context, userID int64, project, title, 
 }
 
 func (s pgDecisionStore) remove(ctx context.Context, userID, id int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM decisions WHERE id = $1 AND user_id = $2`, id, userID)
+	tag, err := s.pool.Exec(ctx,
+		`WITH d AS (
+			DELETE FROM decisions WHERE id = $1 AND user_id = $2
+			RETURNING user_id, project_id, id, title
+		)
+		INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+		SELECT user_id, project_id, 'decision', 'deleted', id, title FROM d`,
+		id, userID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
+	return s.whyNotChanged(ctx, id)
+}
+
+func (s pgDecisionStore) update(ctx context.Context, userID, id int64, c decisionChanges) (decision, error) {
+	c, err := checkDecisionChanges(c)
+	if err != nil {
+		return decision{}, err
+	}
+	rows, _ := s.pool.Query(ctx,
+		`WITH d AS (
+			UPDATE decisions SET title = COALESCE($3, title), content = COALESCE($4, content)
+			WHERE id = $1 AND user_id = $2
+			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'decision', 'updated', id, title FROM d
+		)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		id, userID, c.Title, c.Content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanDecision)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return decision{}, s.whyNotChanged(ctx, id)
+	}
+	return d, err
+}
+
+// whyNotChanged tells why an update or remove of id by its creator matched
+// no row: another user's decision, or none at all.
+func (s pgDecisionStore) whyNotChanged(ctx context.Context, id int64) error {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM decisions WHERE id = $1)`, id).Scan(&exists); err != nil {
 		return err

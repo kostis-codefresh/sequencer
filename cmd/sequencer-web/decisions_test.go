@@ -83,6 +83,30 @@ func (s *fakeDecisionStore) remove(_ context.Context, userID, id int64) error {
 	return nil
 }
 
+func (s *fakeDecisionStore) update(_ context.Context, userID, id int64, c decisionChanges) (decision, error) {
+	c, err := checkDecisionChanges(c)
+	if err != nil {
+		return decision{}, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i := slices.IndexFunc(s.decisions, func(d fakeDecision) bool { return d.ID == id })
+	switch {
+	case i < 0:
+		return decision{}, errDecisionNotFound
+	case s.decisions[i].userID != userID:
+		return decision{}, errNotDecisionOwner
+	}
+	d := &s.decisions[i].decision
+	if c.Title != nil {
+		d.Title = *c.Title
+	}
+	if c.Content != nil {
+		d.Content = *c.Content
+	}
+	return *d, nil
+}
+
 // decisionsApp is the app with alice (user 1) and bob (user 2) each holding an
 // API key.
 func decisionsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
@@ -90,7 +114,7 @@ func decisionsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 	logins := map[int64]string{1: "alice", 2: "bob"}
 	projects := newFakeProjects(logins, "payments", "argo")
 	decisions := &fakeDecisionStore{logins: logins, projects: projects}
-	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, decisions, nil, nil)
+	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, decisions, nil, nil, nil)
 	aliceKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a")), "ci")
 	bobKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b")), "ci")
 	return h, aliceKey, bobKey
@@ -155,6 +179,7 @@ func TestCreateDecisionRequiresKey(t *testing.T) {
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/decisions", "", body))
 	assertUnauthorized(t, apiCall(t, h, http.MethodPost, "/api/decisions", "seq_wrong", body))
 	assertUnauthorized(t, apiCall(t, h, http.MethodDelete, "/api/decisions/1", "", ""))
+	assertUnauthorized(t, apiCall(t, h, http.MethodPatch, "/api/decisions/1", "", `{"title":"t"}`))
 	assert.JSONEq(t, `{"decisions":[]}`, get(t, h, "/api/decisions").Body.String())
 }
 
@@ -183,7 +208,7 @@ func TestOnlyCreatorDeletesDecision(t *testing.T) {
 
 	rec := apiCall(t, h, http.MethodDelete, path, aliceKey, "")
 	assert.Equal(t, http.StatusForbidden, rec.Code)
-	assert.JSONEq(t, `{"error":"only the creator can delete a decision"}`, rec.Body.String())
+	assert.JSONEq(t, `{"error":"only the creator can change or delete a decision"}`, rec.Body.String())
 	assert.Equal(t, http.StatusOK, get(t, h, path).Code, "a refused delete should keep the decision")
 
 	assert.Equal(t, http.StatusNoContent, apiCall(t, h, http.MethodDelete, path, bobKey, "").Code)
@@ -191,8 +216,49 @@ func TestOnlyCreatorDeletesDecision(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, apiCall(t, h, http.MethodDelete, path, bobKey, "").Code)
 }
 
+func TestUpdateDecision(t *testing.T) {
+	h, aliceKey, bobKey := decisionsApp(t)
+	d := createDecision(t, h, bobKey, "Use Go", "We like Go.")
+	path := "/api/decisions/" + strconv.FormatInt(d.ID, 10)
+
+	rec := apiCall(t, h, http.MethodPatch, path, aliceKey, `{"title":"Mine now"}`)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.JSONEq(t, `{"error":"only the creator can change or delete a decision"}`, rec.Body.String())
+
+	rec = apiCall(t, h, http.MethodPatch, path, bobKey, `{"title":"  Use Go 1.24 "}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var got decision
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, "Use Go 1.24", got.Title, "the title should be trimmed")
+	assert.Equal(t, "We like Go.", got.Content, "content not given should be kept")
+
+	rec = apiCall(t, h, http.MethodPatch, path, bobKey, `{"content":"We love Go."}`)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.NoError(t, json.Unmarshal(get(t, h, path).Body.Bytes(), &got))
+	assert.Equal(t, "Use Go 1.24", got.Title)
+	assert.Equal(t, "We love Go.", got.Content)
+
+	for body, want := range map[string]string{
+		`{}`:                 `{"error":"nothing to update: give a title or content"}`,
+		`{"title":" "}`:      `{"error":"title is required"}`,
+		`{"content":" "}`:    `{"error":"content is required"}`,
+		`{"project":"argo"}`: "",
+	} {
+		rec = apiCall(t, h, http.MethodPatch, path, bobKey, body)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, body)
+		if want != "" {
+			assert.JSONEq(t, want, rec.Body.String(), body)
+		}
+	}
+
+	for _, p := range []string{"/api/decisions/999", "/api/decisions/abc"} {
+		rec = apiCall(t, h, http.MethodPatch, p, bobKey, `{"title":"t"}`)
+		assert.Equal(t, http.StatusNotFound, rec.Code, p)
+	}
+}
+
 func TestDecisionsWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
 	for _, path := range []string{"/api/decisions", "/api/decisions/1"} {
 		rec := get(t, h, path)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)

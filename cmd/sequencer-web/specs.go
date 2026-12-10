@@ -38,11 +38,14 @@ type specStore interface {
 	// remove deletes a spec of userID's. It returns errSpecNotFound
 	// for an unknown id and errNotSpecOwner for another user's spec.
 	remove(ctx context.Context, userID, id int64) error
+	// update changes the title and content given in c of a spec of
+	// userID's, with the errors of remove.
+	update(ctx context.Context, userID, id int64, c specChanges) (spec, error)
 }
 
 var (
 	errSpecNotFound = errors.New("spec not found")
-	errNotSpecOwner = errors.New("only the creator can delete a spec")
+	errNotSpecOwner = errors.New("only the creator can change or delete a spec")
 )
 
 // errInvalidSpec is a spec that cannot be created; its message is
@@ -66,7 +69,36 @@ func checkSpec(project, title, content string) (string, error) {
 	return title, nil
 }
 
-// pgSpecStore keeps specs in the specs table.
+// specChanges are the fields an update sets; nil fields keep their value.
+type specChanges struct {
+	Title   *string `json:"title"`
+	Content *string `json:"content"`
+}
+
+// checkSpecChanges trims a new title and rejects blank fields and changes
+// that set nothing.
+func checkSpecChanges(c specChanges) (specChanges, error) {
+	if c.Title == nil && c.Content == nil {
+		return c, errInvalidSpec{"nothing to update: give a title or content"}
+	}
+	if c.Title != nil {
+		title := strings.TrimSpace(*c.Title)
+		switch {
+		case title == "":
+			return c, errInvalidSpec{"title is required"}
+		case len(title) > maxTitleLen:
+			return c, errInvalidSpec{fmt.Sprintf("title is longer than %d bytes", maxTitleLen)}
+		}
+		c.Title = &title
+	}
+	if c.Content != nil && strings.TrimSpace(*c.Content) == "" {
+		return c, errInvalidSpec{"content is required"}
+	}
+	return c, nil
+}
+
+// pgSpecStore keeps specs in the specs table. Every change also records an
+// event (see events.go) in the same statement.
 type pgSpecStore struct {
 	pool *pgxpool.Pool
 }
@@ -105,6 +137,9 @@ func (s pgSpecStore) add(ctx context.Context, userID int64, project, title, cont
 			INSERT INTO specs (user_id, project_id, title, content)
 			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
 			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'spec', 'created', id, title FROM d
 		)
 		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
 		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
@@ -117,10 +152,47 @@ func (s pgSpecStore) add(ctx context.Context, userID int64, project, title, cont
 }
 
 func (s pgSpecStore) remove(ctx context.Context, userID, id int64) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM specs WHERE id = $1 AND user_id = $2`, id, userID)
+	tag, err := s.pool.Exec(ctx,
+		`WITH d AS (
+			DELETE FROM specs WHERE id = $1 AND user_id = $2
+			RETURNING user_id, project_id, id, title
+		)
+		INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+		SELECT user_id, project_id, 'spec', 'deleted', id, title FROM d`,
+		id, userID)
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
+	return s.whyNotChanged(ctx, id)
+}
+
+func (s pgSpecStore) update(ctx context.Context, userID, id int64, c specChanges) (spec, error) {
+	c, err := checkSpecChanges(c)
+	if err != nil {
+		return spec{}, err
+	}
+	rows, _ := s.pool.Query(ctx,
+		`WITH d AS (
+			UPDATE specs SET title = COALESCE($3, title), content = COALESCE($4, content)
+			WHERE id = $1 AND user_id = $2
+			RETURNING id, user_id, project_id, title, content, created_at
+		), e AS (
+			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
+			SELECT user_id, project_id, 'spec', 'updated', id, title FROM d
+		)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
+		id, userID, c.Title, c.Content)
+	d, err := pgx.CollectExactlyOneRow(rows, scanSpec)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return spec{}, s.whyNotChanged(ctx, id)
+	}
+	return d, err
+}
+
+// whyNotChanged tells why an update or remove of id by its creator matched
+// no row: another user's spec, or none at all.
+func (s pgSpecStore) whyNotChanged(ctx context.Context, id int64) error {
 	var exists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM specs WHERE id = $1)`, id).Scan(&exists); err != nil {
 		return err
@@ -156,6 +228,33 @@ func addSpecAPIRoutes(mux *http.ServeMux, specs specStore) {
 		default:
 			w.Header().Set("Location", "/api/specs/"+strconv.FormatInt(d.ID, 10))
 			writeJSON(w, http.StatusCreated, d)
+		}
+	}))
+
+	mux.HandleFunc("PATCH /api/specs/{id}", withSpecs(specs, func(w http.ResponseWriter, r *http.Request) {
+		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+		if err != nil {
+			writeError(w, http.StatusNotFound, errSpecNotFound.Error())
+			return
+		}
+		var c specChanges
+		if !decodeJSON(w, r, &c) {
+			return
+		}
+		d, err := specs.update(r.Context(), apiUser(r), id, c)
+		var invalid errInvalidSpec
+		switch {
+		case errors.As(err, &invalid):
+			writeError(w, http.StatusBadRequest, invalid.Error())
+		case errors.Is(err, errSpecNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, errNotSpecOwner):
+			writeError(w, http.StatusForbidden, err.Error())
+		case err != nil:
+			log.Printf("updating a spec: %v", err)
+			writeError(w, http.StatusInternalServerError, "could not update the spec, try again")
+		default:
+			writeJSON(w, http.StatusOK, d)
 		}
 	}))
 
