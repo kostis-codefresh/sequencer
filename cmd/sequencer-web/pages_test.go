@@ -112,6 +112,7 @@ func TestDetailPages(t *testing.T) {
 			assert.Contains(t, body, `<base href="/">`)
 			assert.Contains(t, body, `<h4 class="mt-2 mb-1 fw-normal">Use &lt;Postgres&gt;</h4>`)
 			assert.Contains(t, body, "#"+id+" · payments · alice · ")
+			assert.Contains(t, body, "Sequencer version dev")
 			assert.Contains(t, body, `<a class="small text-decoration-none" href="`+k.path+`.html">&larr; `+k.title+`</a>`)
 			assert.Equal(t, 1, strings.Count(body, activeLink(k.path+".html")), "the sidebar should highlight the list page")
 
@@ -197,3 +198,32 @@ func TestSelectProject(t *testing.T) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func TestOverviewProject(t *testing.T) {
+	ctx := context.Background()
+	projects := newFakeProjects(map[int64]string{1: "alice"})
+	_, err := projects.add(ctx, 1, project{
+		Name: "payments", Description: "Card <payments>", RepoURL: "github.com/acme/payments", Website: "https://pay.example.com",
+	})
+	require.NoError(t, err)
+	_, err = projects.add(ctx, 1, project{Name: "web", Website: "javascript:alert(1)"})
+	require.NoError(t, err)
+	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil)
+
+	body := get(t, h, "/").Body.String()
+	assert.NotContains(t, body, "{{")
+	assert.Contains(t, body, `<dd class="col-sm-8">payments</dd>`)
+	assert.Contains(t, body, `<dt class="col-sm-4">Description</dt>
+                        <dd class="col-sm-8">Card &lt;payments&gt;</dd>`)
+	assert.Contains(t, body, `<a href="https://github.com/acme/payments" target="_blank" rel="noopener">github.com/acme/payments</a>`,
+		"a repo without a scheme should link over https")
+	assert.Contains(t, body, `<a href="https://pay.example.com" target="_blank" rel="noopener">https://pay.example.com</a>`)
+	assert.Contains(t, body, `<dd class="col-sm-8">alice</dd>`)
+
+	body = get(t, withCookie(h, &http.Cookie{Name: selectedProjectCookie, Value: "web"}), "/").Body.String()
+	assert.Contains(t, body, `<dd class="col-sm-8">—</dd>`, "no repo")
+	assert.NotContains(t, body, `href="javascript:`)
+
+	body = get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil), "/").Body.String()
+	assert.Contains(t, body, "No projects yet. Create one with <code>sequencer project create</code>.")
+}

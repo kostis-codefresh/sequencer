@@ -76,6 +76,12 @@ db-migrate-down:
 db-migrate-status:
 	@$(GOOSE) -dir migrations postgres "$(DATABASE_URL)" status
 
+# Development and test data from seed/, never deployed. -no-versioning keeps
+# it out of goose_db_version; the SQL skips rows that exist, so it can rerun.
+.PHONY: db-seed
+db-seed:
+	@$(GOOSE) -dir seed -no-versioning postgres "$(DATABASE_URL)" up
+
 .PHONY: db-migrate-create
 db-migrate-create:
 	@test -n "$(MIGRATION)" || (echo "usage: make db-migrate-create MIGRATION=add_something" && exit 1)

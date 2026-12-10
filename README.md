@@ -63,6 +63,10 @@ make db-migrate-create MIGRATION=add_something   # creates migrations/0000N_add_
 make db-migrate-up
 ```
 
+For development and tests, `make db-seed` loads the SQL in `seed/` (a GitHub
+user and a few projects) after the migrations. It is not a migration and is
+never deployed, and running it again changes nothing.
+
 `make db-down` stops Postgres and keeps the data; `docker compose down -v`
 wipes it. This setup shares the container and data with `make dev-up`, but both
 serve on port 8080, so run one at a time (or set `PORT`).
@@ -80,6 +84,7 @@ serve on port 8080, so run one at a time (or set `PORT`).
 | `make db-migrate-down` | Rolls back the latest migration |
 | `make db-migrate-status` | Lists the migrations and which ones are applied |
 | `make db-migrate-create MIGRATION=name` | Creates the next numbered, empty migration file |
+| `make db-seed` | Loads the development data in `seed/` (not for production) |
 
 ## 4. Use the CLI
 

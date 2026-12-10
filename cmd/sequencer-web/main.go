@@ -46,6 +46,16 @@ type pageData struct {
 	Content  template.HTML
 }
 
+// link turns a project's free-text repo or website into an href: a value
+// without a scheme, like "github.com/acme/x", gets "https://". html/template
+// still filters the result, so a "javascript:" value never becomes a link.
+func link(s string) string {
+	if strings.Contains(s, "://") {
+		return s
+	}
+	return "https://" + s
+}
+
 // healthStatus is the /health body. Besides liveness it says which OAuth
 // settings are missing and which base URL GitHub redirects back to, the two
 // things a login that does not work usually comes down to.
@@ -77,7 +87,7 @@ func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 // /readyz then reports the database as down, API keys can be neither created
 // nor used, and the decision, spec and epic routes answer 503.
 func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
-	tmpl := template.Must(template.ParseFS(ui.Embedded, "*.html", "*.tmpl"))
+	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"link": link}).ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
 

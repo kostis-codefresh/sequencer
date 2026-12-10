@@ -215,6 +215,24 @@ body {
     padding: 24px;
 }
 
+.app-footer {
+    margin-top: 32px;
+    padding-top: 12px;
+    border-top: 1px solid #dadce0;
+    font-size: 0.75rem;
+    color: #5f6368;
+}
+
+.project-details dt {
+    font-weight: 500;
+    color: #5f6368;
+}
+
+.project-details dd {
+    margin-bottom: 0.5rem;
+    overflow-wrap: anywhere;
+}
+
 /* ── Responsive: tablet & mobile (< 768px) ── */
 
 @media (max-width: 767px) {

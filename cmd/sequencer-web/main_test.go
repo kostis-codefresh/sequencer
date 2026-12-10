@@ -58,7 +58,10 @@ func TestOverviewVersion(t *testing.T) {
 	rec := get(t, loggedInHandler(t), "/")
 	require.Equal(t, http.StatusOK, rec.Code)
 	body := rec.Body.String()
-	assert.Contains(t, body, "<strong>Version:</strong> dev</p>")
+	assert.Contains(t, body, `<footer class="app-footer">Sequencer version dev</footer>`)
+	for _, path := range []string{"/epics.html", "/tasks.html", "/login"} {
+		assert.Contains(t, get(t, loggedInHandler(t), path).Body.String(), "Sequencer version dev", path)
+	}
 	assert.NotContains(t, body, "Goroutines")
 	assert.NotContains(t, body, "Project Details")
 }

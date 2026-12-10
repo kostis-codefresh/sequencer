@@ -41,7 +41,25 @@
         <div class="row g-3">
             <div class="col-md-6">
                 <div class="card gcp-card p-4 h-100">
-                    <p class="mb-0"><strong>Version:</strong> {{.Version}}</p>
+                    <h6 class="text-muted text-uppercase small fw-bold">Project</h6>
+                    {{with .Project}}
+                    <dl class="project-details row mb-0 small">
+                        <dt class="col-sm-4">Name</dt>
+                        <dd class="col-sm-8">{{.Name}}</dd>
+                        <dt class="col-sm-4">Description</dt>
+                        <dd class="col-sm-8">{{with .Description}}{{.}}{{else}}—{{end}}</dd>
+                        <dt class="col-sm-4">Repository</dt>
+                        <dd class="col-sm-8">{{with .RepoURL}}<a href="{{link .}}" target="_blank" rel="noopener">{{.}}</a>{{else}}—{{end}}</dd>
+                        <dt class="col-sm-4">Website</dt>
+                        <dd class="col-sm-8">{{with .Website}}<a href="{{link .}}" target="_blank" rel="noopener">{{.}}</a>{{else}}—{{end}}</dd>
+                        <dt class="col-sm-4">Created by</dt>
+                        <dd class="col-sm-8">{{.Author}}</dd>
+                        <dt class="col-sm-4">Created</dt>
+                        <dd class="col-sm-8">{{.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</dd>
+                    </dl>
+                    {{else}}
+                    <p class="text-muted small mb-0">No projects yet. Create one with <code>sequencer project create</code>.</p>
+                    {{end}}
                 </div>
             </div>
             <div class="col-md-6">
@@ -143,6 +161,7 @@
                 </div>
             </div>
         </div>
+        {{template "footer" .}}
     </div>
 
 </body>
