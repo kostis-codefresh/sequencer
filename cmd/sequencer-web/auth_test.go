@@ -101,7 +101,7 @@ func withCookie(h http.Handler, cookie *http.Cookie) http.Handler {
 // loggedInHandler is the app as seen by test-user, logged in with test-token.
 func loggedInHandler(t *testing.T) http.Handler {
 	t.Helper()
-	return withCookie(newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
+	return withCookie(newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
 }
 
 func (s *githubStub) config() authConfig {
@@ -131,7 +131,7 @@ func login(t *testing.T, h http.Handler) *httptest.ResponseRecorder {
 }
 
 func TestLoginPage(t *testing.T) {
-	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/login")
+	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/login")
 
 	assert.Equal(t, http.StatusOK, rec.Code, "the login page should render")
 	for _, want := range []string{
@@ -142,7 +142,7 @@ func TestLoginPage(t *testing.T) {
 }
 
 func TestOctopusLogo(t *testing.T) {
-	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/img/octopus-deploy-logo.png")
+	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/img/octopus-deploy-logo.png")
 
 	assert.Equal(t, http.StatusOK, rec.Code, "the logo should be served")
 	assert.Equal(t, "image/png", rec.Header().Get("Content-Type"), "content type mismatch")
@@ -150,7 +150,7 @@ func TestOctopusLogo(t *testing.T) {
 }
 
 func TestLoginRedirectsToGitHub(t *testing.T) {
-	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/login/github")
+	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/login/github")
 
 	require.Equal(t, http.StatusTemporaryRedirect, rec.Code, "login should redirect")
 	location, err := url.Parse(rec.Header().Get("Location"))
@@ -207,7 +207,7 @@ func TestCallback(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newGitHubStub(t, "jane", tc.emails...)
-			h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil)
+			h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil, nil)
 
 			rec := login(t, h)
 
@@ -237,7 +237,7 @@ func TestCallbackRejectsABadState(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newGitHubStub(t, "jane", githubEmail{Email: "jane@octopus.com", Primary: true, Verified: true})
-			h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil)
+			h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil, nil)
 			start := get(t, h, "/login/github")
 
 			req := httptest.NewRequest(http.MethodGet, "/callback?code=the-code&state="+tc.state, nil)
@@ -253,7 +253,7 @@ func TestCallbackRejectsABadState(t *testing.T) {
 
 func TestLogout(t *testing.T) {
 	gh := newGitHubStub(t, "jane", githubEmail{Email: "jane@octopus.com", Primary: true, Verified: true})
-	h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil, nil)
 	session := login(t, h).Result().Cookies()[0]
 
 	req := httptest.NewRequest(http.MethodPost, "/logout", nil)
@@ -272,7 +272,7 @@ func TestLogout(t *testing.T) {
 
 func TestLogoutIsNotAGet(t *testing.T) {
 	gh := newGitHubStub(t, "jane")
-	h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(gh.config(), nil, nil, nil, nil, nil, nil, nil, nil)
 
 	rec := get(t, withCookie(h, sessionCookie(t, gh.config(), 1, "jane", "oauth-token")), "/logout")
 
@@ -282,7 +282,7 @@ func TestLogoutIsNotAGet(t *testing.T) {
 }
 
 func TestAPIKeysNeedLogin(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	page := get(t, h, "/api-keys.html")
 	assert.Equal(t, http.StatusSeeOther, page.Code, "an anonymous visitor should be sent to log in")
@@ -300,7 +300,7 @@ func TestAPIKeysNeedLogin(t *testing.T) {
 }
 
 func TestLoginButton(t *testing.T) {
-	anonymous := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/").Body.String()
+	anonymous := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/").Body.String()
 	assert.Contains(t, anonymous, `href="/login"`, "a visitor should be offered Login")
 	assert.NotContains(t, anonymous, `action="/logout"`, "a visitor should not get Logout")
 
@@ -310,7 +310,7 @@ func TestLoginButton(t *testing.T) {
 }
 
 func TestWithoutOAuthSettings(t *testing.T) {
-	h := newHandler(authConfig{BaseURL: "http://localhost:8080"}, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(authConfig{BaseURL: "http://localhost:8080"}, nil, nil, nil, nil, nil, nil, nil, nil)
 
 	assert.Contains(t, get(t, h, "/").Body.String(), `href="/login"`, "Login should be shown without OAuth settings")
 	assert.Equal(t, http.StatusOK, get(t, h, "/login").Code, "the login page should still render")
@@ -319,7 +319,7 @@ func TestWithoutOAuthSettings(t *testing.T) {
 }
 
 func TestLoginTemplateIsNotAPage(t *testing.T) {
-	assert.Equal(t, http.StatusNotFound, get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/login.html").Code)
+	assert.Equal(t, http.StatusNotFound, get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/login.html").Code)
 }
 
 func TestAuthDisabled(t *testing.T) {
@@ -335,7 +335,7 @@ func TestAuthDisabled(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := tc.cfg
 			cfg.AuthDisabled = true
-			h := newHandler(cfg, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil)
+			h := newHandler(cfg, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil, nil)
 
 			assert.Equal(t, http.StatusOK, get(t, h, "/api-keys.html").Code, "the API keys page should be open")
 			body := createKey(t, h, "ci")
@@ -367,7 +367,7 @@ func TestGitHubAuthEnv(t *testing.T) {
 // TestSessionWithoutUserID: a cookie from before the GitHub ID was stored has
 // no owner for keys, so it counts as logged out until the user logs in again.
 func TestSessionWithoutUserID(t *testing.T) {
-	h := withCookie(newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 0, "test-user", "test-token"))
+	h := withCookie(newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 0, "test-user", "test-token"))
 
 	page := get(t, h, "/api-keys.html")
 	assert.Equal(t, http.StatusSeeOther, page.Code, "the user should be sent to log in again")

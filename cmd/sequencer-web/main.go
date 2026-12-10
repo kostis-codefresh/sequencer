@@ -39,13 +39,19 @@ type pageData struct {
 	Decisions []decision
 	Specs     []spec
 	Epics     []epic
+	Changes   []change
 	// The Pulse page's history of the selected project.
 	Events []event
 	// The item a detail page shows, and its markdown rendered.
 	Decision *decision
 	Spec     *spec
 	Epic     *epic
+	Change   *change
 	Content  template.HTML
+	// LinkedChanges are the changes that reference the epic or spec shown,
+	// and LinkedSpecs the specs of the epic shown.
+	LinkedChanges []docRef
+	LinkedSpecs   []docRef
 }
 
 // link turns a project's free-text repo or website into an href: a value
@@ -85,11 +91,11 @@ func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 // newHandler serves the dashboard. The API keys page and its endpoints need a
 // GitHub login; without the OAuth settings in cfg nobody can log in, so they
 // are unreachable, unless cfg.AuthDisabled opens them to everyone. db and keys
-// and the decision, spec, epic and event stores are nil when DATABASE_URL is not set;
+// and the decision, spec, epic, change and event stores are nil when DATABASE_URL is not set;
 // /readyz then reports the database as down, API keys can be neither created
-// nor used, the decision, spec and epic routes answer 503, and the Pulse page
+// nor used, the decision, spec, epic and change routes answer 503, and the Pulse page
 // (events) says it needs a database.
-func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore, events eventStore) http.Handler {
+func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore, changes changeStore, events eventStore) http.Handler {
 	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"link": link}).ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
@@ -151,6 +157,8 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 			specsSection(r, specs, &data)
 		case "epics.html":
 			epicsSection(r, epics, &data)
+		case "changes.html":
+			changesSection(r, changes, &data)
 		case "pulse.html":
 			eventsSection(r, events, &data)
 		}
@@ -188,8 +196,9 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 	})
 	mux.HandleFunc("GET /select-project", selectProject)
 	registerDecisionPages(mux, decisions, page, execute)
-	registerSpecPages(mux, specs, page, execute)
-	registerEpicPages(mux, epics, page, execute)
+	registerSpecPages(mux, specs, changes, page, execute)
+	registerEpicPages(mux, epics, specs, changes, page, execute)
+	registerChangePages(mux, changes, page, execute)
 	mux.HandleFunc("GET /api-keys.html", keysRoute(func(w http.ResponseWriter, r *http.Request) {
 		render(w, r, "api-keys.html")
 	}))
@@ -274,12 +283,13 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 	})
 
 	// Every /api/ route requires an API key, except reading projects,
-	// decisions, specs and epics.
+	// decisions, specs, epics and changes.
 	registerPublicProjectRoutes(mux, projects)
 	registerPublicDecisionRoutes(mux, decisions)
 	registerPublicSpecRoutes(mux, specs)
 	registerPublicEpicRoutes(mux, epics)
-	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks, projects, decisions, specs, epics)))
+	registerPublicChangeRoutes(mux, changes)
+	mux.Handle("/api/", requireAPIKey(keys, newAPIHandler(tasks, projects, decisions, specs, epics, changes)))
 	return mux
 }
 
@@ -311,9 +321,9 @@ func main() {
 func handlerFromEnv(cfg authConfig) http.Handler {
 	pool := dbFromEnv()
 	if pool == nil {
-		return newHandler(cfg, nil, nil, nil, nil, nil, nil, nil)
+		return newHandler(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
 	}
-	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgProjectStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool}, pgEventStore{pool: pool})
+	return newHandler(cfg, pool, pgKeyStore{pool: pool}, pgProjectStore{pool: pool}, pgDecisionStore{pool: pool}, pgSpecStore{pool: pool}, pgEpicStore{pool: pool}, pgChangeStore{pool: pool}, pgEventStore{pool: pool})
 }
 
 // dbFromEnv opens the pool for DATABASE_URL, or returns nil when it is unset.

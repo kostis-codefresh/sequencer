@@ -93,7 +93,7 @@ func TestNewToken(t *testing.T) {
 // TestKeysArePerUser: two users share one store, but each sees, uses and
 // deletes only their own keys, and both can use the same name.
 func TestKeysArePerUser(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, &fakeKeyStore{}, nil, nil, nil, nil, nil, nil)
 	alice := withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a"))
 	bob := withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b"))
 
@@ -114,7 +114,7 @@ func TestKeysArePerUser(t *testing.T) {
 }
 
 func TestKeysWithoutDatabase(t *testing.T) {
-	h := withCookie(newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
+	h := withCookie(newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), sessionCookie(t, testAuthConfig, 1, "test-user", "test-token"))
 
 	page := get(t, h, "/api-keys.html")
 	require.Equal(t, http.StatusOK, page.Code)

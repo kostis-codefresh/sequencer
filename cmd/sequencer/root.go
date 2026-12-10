@@ -20,7 +20,7 @@ func newRootCmd() *cobra.Command {
 	var opts options
 	cmd := &cobra.Command{
 		Use:          "sequencer",
-		Short:        "Run and manage sequencer tasks, projects, decisions, specs and epics",
+		Short:        "Run and manage sequencer tasks, projects, decisions, specs, epics and changes",
 		SilenceUsage: true,
 	}
 	cmd.PersistentFlags().StringVar(&opts.server, "server", cmp.Or(os.Getenv("SEQUENCER_URL"), defaultServer),
@@ -33,6 +33,7 @@ func newRootCmd() *cobra.Command {
 		newDecisionCmd(&opts),
 		newSpecCmd(&opts),
 		newEpicCmd(&opts),
+		newChangeCmd(&opts),
 	)
 	return cmd
 }

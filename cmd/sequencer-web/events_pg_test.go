@@ -43,11 +43,11 @@ func TestPGEventStore(t *testing.T) {
 	require.NoError(t, err)
 
 	specs := pgSpecStore{pool: pool}
-	kept, err := specs.add(ctx, bob, proj.Name, "Kept", "k")
+	kept, err := specs.add(ctx, bob, proj.Name, "Kept", "k", 0)
 	require.NoError(t, err)
 	_, err = specs.update(ctx, bob, kept.ID, specChanges{Title: ptr("Kept, renamed")})
 	require.NoError(t, err)
-	gone, err := specs.add(ctx, alice, proj.Name, "Gone", "g")
+	gone, err := specs.add(ctx, alice, proj.Name, "Gone", "g", 0)
 	require.NoError(t, err)
 	require.NoError(t, specs.remove(ctx, alice, gone.ID))
 	d, err := pgDecisionStore{pool: pool}.add(ctx, alice, proj.Name, "Decided", "d")

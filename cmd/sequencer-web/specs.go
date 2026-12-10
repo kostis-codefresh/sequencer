@@ -15,7 +15,8 @@ import (
 )
 
 // spec is a markdown document. Every user can read every spec; only
-// its creator (Author) can delete it.
+// its creator (Author) can delete it. It belongs to at most one epic of its
+// project (Epic, nil when unlinked).
 type spec struct {
 	ID        int64     `json:"id"`
 	Project   string    `json:"project"`
@@ -23,6 +24,7 @@ type spec struct {
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
 	CreatedAt time.Time `json:"created_at"`
+	Epic      *docRef   `json:"epic"`
 }
 
 // specStore holds the specs of all users.
@@ -33,14 +35,17 @@ type specStore interface {
 	// get returns errSpecNotFound for an unknown id.
 	get(ctx context.Context, id int64) (spec, error)
 	// add creates a spec owned by userID, who must exist in users, in
-	// the active project of that name.
-	add(ctx context.Context, userID int64, project, title, content string) (spec, error)
+	// the active project of that name, in the epic epicID of that project
+	// (none when 0).
+	add(ctx context.Context, userID int64, project, title, content string, epicID int64) (spec, error)
 	// remove deletes a spec of userID's. It returns errSpecNotFound
 	// for an unknown id and errNotSpecOwner for another user's spec.
 	remove(ctx context.Context, userID, id int64) error
-	// update changes the title and content given in c of a spec of
-	// userID's, with the errors of remove.
+	// update changes the fields given in c of a spec of userID's, with
+	// the errors of remove and of add's epic.
 	update(ctx context.Context, userID, id int64, c specChanges) (spec, error)
+	// forEpic returns the specs of an epic, newest first.
+	forEpic(ctx context.Context, epicID int64) ([]docRef, error)
 }
 
 var (
@@ -53,6 +58,10 @@ var (
 type errInvalidSpec struct{ msg string }
 
 func (e errInvalidSpec) Error() string { return e.msg }
+
+func errNoSpecEpic(id int64, project string) error {
+	return errInvalidSpec{fmt.Sprintf("epic %d not found in project %q", id, project)}
+}
 
 func checkSpec(project, title, content string) (string, error) {
 	title = strings.TrimSpace(title)
@@ -70,16 +79,18 @@ func checkSpec(project, title, content string) (string, error) {
 }
 
 // specChanges are the fields an update sets; nil fields keep their value.
+// EpicID 0 unlinks the epic.
 type specChanges struct {
 	Title   *string `json:"title"`
 	Content *string `json:"content"`
+	EpicID  *int64  `json:"epic_id"`
 }
 
 // checkSpecChanges trims a new title and rejects blank fields and changes
 // that set nothing.
 func checkSpecChanges(c specChanges) (specChanges, error) {
-	if c.Title == nil && c.Content == nil {
-		return c, errInvalidSpec{"nothing to update: give a title or content"}
+	if c.Title == nil && c.Content == nil && c.EpicID == nil {
+		return c, errInvalidSpec{"nothing to update: give a title, content or epic_id"}
 	}
 	if c.Title != nil {
 		title := strings.TrimSpace(*c.Title)
@@ -103,12 +114,18 @@ type pgSpecStore struct {
 	pool *pgxpool.Pool
 }
 
-const selectSpecs = `SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
-	FROM specs d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`
+const selectSpecs = `SELECT d.id, p.name, d.title, d.content, u.login, d.created_at, e.id, e.title
+	FROM specs d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id
+	LEFT JOIN epics e ON e.id = d.epic_id`
 
 func scanSpec(row pgx.CollectableRow) (spec, error) {
 	var d spec
-	err := row.Scan(&d.ID, &d.Project, &d.Title, &d.Content, &d.Author, &d.CreatedAt)
+	var epicID *int64
+	var epicTitle *string
+	err := row.Scan(&d.ID, &d.Project, &d.Title, &d.Content, &d.Author, &d.CreatedAt, &epicID, &epicTitle)
+	if epicID != nil && epicTitle != nil {
+		d.Epic = &docRef{ID: *epicID, Title: *epicTitle}
+	}
 	return d, err
 }
 
@@ -127,28 +144,40 @@ func (s pgSpecStore) get(ctx context.Context, id int64) (spec, error) {
 	return d, err
 }
 
-func (s pgSpecStore) add(ctx context.Context, userID int64, project, title, content string) (spec, error) {
+func (s pgSpecStore) add(ctx context.Context, userID int64, project, title, content string, epicID int64) (spec, error) {
 	title, err := checkSpec(project, title, content)
 	if err != nil {
 		return spec{}, err
 	}
+	// The insert matches no row for an unknown project, or for an epic of
+	// another project.
 	rows, _ := s.pool.Query(ctx,
 		`WITH d AS (
-			INSERT INTO specs (user_id, project_id, title, content)
-			SELECT $1, p.id, $3, $4 FROM projects p WHERE p.name = $2 AND p.active
-			RETURNING id, user_id, project_id, title, content, created_at
+			INSERT INTO specs (user_id, project_id, epic_id, title, content)
+			SELECT $1, p.id, NULLIF($5::bigint, 0), $3, $4 FROM projects p
+			WHERE p.name = $2 AND p.active
+				AND ($5 = 0 OR EXISTS (SELECT 1 FROM epics WHERE id = $5 AND project_id = p.id))
+			RETURNING id, user_id, project_id, epic_id, title, content, created_at
 		), e AS (
 			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
 			SELECT user_id, project_id, 'spec', 'created', id, title FROM d
 		)
-		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
-		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
-		userID, project, title, content)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at, ep.id, ep.title
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id
+		LEFT JOIN epics ep ON ep.id = d.epic_id`,
+		userID, project, title, content, epicID)
 	d, err := pgx.CollectExactlyOneRow(rows, scanSpec)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return d, err
+	}
+	var known bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM projects WHERE name = $1 AND active)`, project).Scan(&known); err != nil {
+		return spec{}, err
+	}
+	if !known {
 		return spec{}, errUnknownProject(project)
 	}
-	return d, err
+	return spec{}, errNoSpecEpic(epicID, project)
 }
 
 func (s pgSpecStore) remove(ctx context.Context, userID, id int64) error {
@@ -163,7 +192,7 @@ func (s pgSpecStore) remove(ctx context.Context, userID, id int64) error {
 	if err != nil || tag.RowsAffected() == 1 {
 		return err
 	}
-	return s.whyNotChanged(ctx, id)
+	return s.whyNotChanged(ctx, userID, id, 0)
 }
 
 func (s pgSpecStore) update(ctx context.Context, userID, id int64, c specChanges) (spec, error) {
@@ -171,36 +200,56 @@ func (s pgSpecStore) update(ctx context.Context, userID, id int64, c specChanges
 	if err != nil {
 		return spec{}, err
 	}
+	// The update matches no row for an epic of another project, as for
+	// another user's spec.
 	rows, _ := s.pool.Query(ctx,
 		`WITH d AS (
-			UPDATE specs SET title = COALESCE($3, title), content = COALESCE($4, content)
+			UPDATE specs SET title = COALESCE($3, title), content = COALESCE($4, content),
+				epic_id = CASE WHEN $5::bigint IS NULL THEN epic_id ELSE NULLIF($5::bigint, 0) END
 			WHERE id = $1 AND user_id = $2
-			RETURNING id, user_id, project_id, title, content, created_at
+				AND (COALESCE($5, 0) = 0 OR EXISTS (SELECT 1 FROM epics e WHERE e.id = $5 AND e.project_id = specs.project_id))
+			RETURNING id, user_id, project_id, epic_id, title, content, created_at
 		), e AS (
 			INSERT INTO events (user_id, project_id, kind, action, item_id, title)
 			SELECT user_id, project_id, 'spec', 'updated', id, title FROM d
 		)
-		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at
-		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id`,
-		id, userID, c.Title, c.Content)
+		SELECT d.id, p.name, d.title, d.content, u.login, d.created_at, ep.id, ep.title
+		FROM d JOIN users u ON u.id = d.user_id JOIN projects p ON p.id = d.project_id
+		LEFT JOIN epics ep ON ep.id = d.epic_id`,
+		id, userID, c.Title, c.Content, c.EpicID)
 	d, err := pgx.CollectExactlyOneRow(rows, scanSpec)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return spec{}, s.whyNotChanged(ctx, id)
+		var epicID int64
+		if c.EpicID != nil {
+			epicID = *c.EpicID
+		}
+		return spec{}, s.whyNotChanged(ctx, userID, id, epicID)
 	}
 	return d, err
 }
 
-// whyNotChanged tells why an update or remove of id by its creator matched
-// no row: another user's spec, or none at all.
-func (s pgSpecStore) whyNotChanged(ctx context.Context, id int64) error {
-	var exists bool
-	if err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM specs WHERE id = $1)`, id).Scan(&exists); err != nil {
+// whyNotChanged tells why an update or remove of id by userID matched no row:
+// another user's spec, none at all, or else the epic epicID of another project.
+func (s pgSpecStore) whyNotChanged(ctx context.Context, userID, id, epicID int64) error {
+	var owner int64
+	var project string
+	err := s.pool.QueryRow(ctx, `SELECT d.user_id, p.name FROM specs d JOIN projects p ON p.id = d.project_id
+		WHERE d.id = $1`, id).Scan(&owner, &project)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return errSpecNotFound
+	case err != nil:
 		return err
-	}
-	if exists {
+	case owner != userID:
 		return errNotSpecOwner
 	}
-	return errSpecNotFound
+	return errNoSpecEpic(epicID, project)
+}
+
+func (s pgSpecStore) forEpic(ctx context.Context, epicID int64) ([]docRef, error) {
+	rows, _ := s.pool.Query(ctx, `SELECT id, title FROM specs WHERE epic_id = $1
+		ORDER BY created_at DESC, id DESC`, epicID)
+	return pgx.CollectRows(rows, scanDocRef)
 }
 
 // addSpecAPIRoutes adds the spec routes that need an API key.
@@ -210,11 +259,12 @@ func addSpecAPIRoutes(mux *http.ServeMux, specs specStore) {
 			Project string `json:"project"`
 			Title   string `json:"title"`
 			Content string `json:"content"`
+			EpicID  int64  `json:"epic_id"`
 		}
 		if !decodeJSON(w, r, &req) {
 			return
 		}
-		d, err := specs.add(r.Context(), apiUser(r), req.Project, req.Title, req.Content)
+		d, err := specs.add(r.Context(), apiUser(r), req.Project, req.Title, req.Content, req.EpicID)
 		var invalid errInvalidSpec
 		var unknown errInvalidProject
 		switch {
@@ -344,8 +394,9 @@ func specsSection(r *http.Request, specs specStore, data *pageData) {
 }
 
 // registerSpecPages adds the page showing one spec, /specs/{id}.
+// It lists the changes linked to the spec when changes is not nil.
 // page returns the data every page gets; execute renders a template.
-func registerSpecPages(mux *http.ServeMux, specs specStore,
+func registerSpecPages(mux *http.ServeMux, specs specStore, changes changeStore,
 	page func(r *http.Request, name string) pageData, execute func(http.ResponseWriter, string, pageData),
 ) {
 	mux.HandleFunc("GET /specs/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +410,10 @@ func registerSpecPages(mux *http.ServeMux, specs specStore,
 			return
 		}
 		d, err := specs.get(r.Context(), id)
+		var linked []docRef
+		if err == nil && changes != nil {
+			linked, err = changes.forSpec(r.Context(), id)
+		}
 		switch {
 		case errors.Is(err, errSpecNotFound):
 			http.NotFound(w, r)
@@ -369,6 +424,7 @@ func registerSpecPages(mux *http.ServeMux, specs specStore,
 			// The list page's name keeps "Specs" highlighted in the sidebar.
 			data := page(r, "specs.html")
 			data.Spec = &d
+			data.LinkedChanges = linked
 			data.Content = renderMarkdown(d.Content)
 			execute(w, "spec.tmpl", data)
 		}

@@ -114,7 +114,7 @@ func epicsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 	logins := map[int64]string{1: "alice", 2: "bob"}
 	projects := newFakeProjects(logins, "payments", "argo")
 	epics := &fakeEpicStore{logins: logins, projects: projects}
-	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, nil, nil, epics, nil)
+	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, nil, nil, epics, nil, nil)
 	aliceKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a")), "ci")
 	bobKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b")), "ci")
 	return h, aliceKey, bobKey
@@ -258,7 +258,7 @@ func TestUpdateEpic(t *testing.T) {
 }
 
 func TestEpicsWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, path := range []string{"/api/epics", "/api/epics/1"} {
 		rec := get(t, h, path)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)

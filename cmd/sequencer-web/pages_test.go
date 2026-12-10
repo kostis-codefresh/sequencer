@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// pageKind describes the list and detail pages of decisions, specs or epics.
+// pageKind describes the list and detail pages of decisions, specs, epics or changes.
 type pageKind struct {
 	name  string // "decision"
 	path  string // "decisions": /decisions.html lists, /decisions/{id} shows one
@@ -27,7 +27,7 @@ var pageKinds = []pageKind{
 		logins := map[int64]string{1: "alice"}
 		projects := newFakeProjects(logins, "payments", "web")
 		s := &fakeDecisionStore{logins: logins, projects: projects}
-		return newHandler(testAuthConfig, nil, nil, projects, s, nil, nil, nil), func(title, content string) int64 {
+		return newHandler(testAuthConfig, nil, nil, projects, s, nil, nil, nil, nil), func(title, content string) int64 {
 			d, err := s.add(context.Background(), 1, "payments", title, content)
 			require.NoError(t, err)
 			return d.ID
@@ -37,8 +37,8 @@ var pageKinds = []pageKind{
 		logins := map[int64]string{1: "alice"}
 		projects := newFakeProjects(logins, "payments", "web")
 		s := &fakeSpecStore{logins: logins, projects: projects}
-		return newHandler(testAuthConfig, nil, nil, projects, nil, s, nil, nil), func(title, content string) int64 {
-			d, err := s.add(context.Background(), 1, "payments", title, content)
+		return newHandler(testAuthConfig, nil, nil, projects, nil, s, nil, nil, nil), func(title, content string) int64 {
+			d, err := s.add(context.Background(), 1, "payments", title, content, 0)
 			require.NoError(t, err)
 			return d.ID
 		}
@@ -47,8 +47,16 @@ var pageKinds = []pageKind{
 		logins := map[int64]string{1: "alice"}
 		projects := newFakeProjects(logins, "payments", "web")
 		s := &fakeEpicStore{logins: logins, projects: projects}
-		return newHandler(testAuthConfig, nil, nil, projects, nil, nil, s, nil), func(title, content string) int64 {
+		return newHandler(testAuthConfig, nil, nil, projects, nil, nil, s, nil, nil), func(title, content string) int64 {
 			d, err := s.add(context.Background(), 1, "payments", title, content)
+			require.NoError(t, err)
+			return d.ID
+		}
+	}},
+	{"change", "changes", "Changes", func(t *testing.T) (http.Handler, func(string, string) int64) {
+		s := newChangesStores("payments", "web")
+		return s.handler(), func(title, content string) int64 {
+			d, err := s.changes.add(context.Background(), 1, "payments", title, content, 0, nil)
 			require.NoError(t, err)
 			return d.ID
 		}
@@ -89,7 +97,7 @@ func TestListPages(t *testing.T) {
 }
 
 func TestListPagesWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, k := range pageKinds {
 		rec := get(t, h, "/"+k.path+".html")
 		require.Equal(t, http.StatusOK, rec.Code, k.name)
@@ -129,8 +137,67 @@ func TestDetailPages(t *testing.T) {
 	}
 }
 
+func TestLinkBoxes(t *testing.T) {
+	s := newChangesStores("payments")
+	h := s.handler()
+	ctx := context.Background()
+	epic, err := s.epics.add(ctx, 1, "payments", "Resilience <1>", "e")
+	require.NoError(t, err)
+	spec, err := s.specs.add(ctx, 1, "payments", "Retry policy", "s", epic.ID)
+	require.NoError(t, err)
+	other, err := s.specs.add(ctx, 1, "payments", "Unused", "s", 0)
+	require.NoError(t, err)
+	linked, err := s.changes.add(ctx, 1, "payments", "Add retries", "# Body", epic.ID, []int64{spec.ID})
+	require.NoError(t, err)
+	unlinked, err := s.changes.add(ctx, 1, "payments", "Lonely", "c", 0, nil)
+	require.NoError(t, err)
+	page := func(path string) string {
+		t.Helper()
+		rec := get(t, h, path)
+		require.Equal(t, http.StatusOK, rec.Code, path)
+		return rec.Body.String()
+	}
+
+	body := page("/changes/" + idStr(linked.ID))
+	epicLink := `<a href="epics/` + idStr(epic.ID) + `">#` + idStr(epic.ID) + ` Resilience &lt;1&gt;</a>`
+	specLink := `<a href="specs/` + idStr(spec.ID) + `">#` + idStr(spec.ID) + ` Retry policy</a>`
+	assert.Contains(t, body, epicLink)
+	assert.Contains(t, body, specLink)
+	assert.NotContains(t, body, "Unused")
+	assert.Less(t, strings.Index(body, specLink), strings.Index(body, "<h1>Body</h1>"), "the boxes come before the markdown")
+
+	body = page("/changes/" + idStr(unlinked.ID))
+	assert.Contains(t, body, "No epic")
+	assert.Contains(t, body, "No specs")
+
+	changeLink := `<a href="changes/` + idStr(linked.ID) + `">#` + idStr(linked.ID) + ` Add retries</a>`
+	body = page("/epics/" + idStr(epic.ID))
+	assert.Contains(t, body, changeLink)
+	assert.NotContains(t, body, "Lonely")
+	assert.Contains(t, body, specLink, "the epic page should list its specs")
+	assert.NotContains(t, body, "Unused")
+	body = page("/specs/" + idStr(spec.ID))
+	assert.Contains(t, body, changeLink)
+	assert.NotContains(t, body, "Lonely")
+	assert.Contains(t, body, epicLink, "the spec page should show its epic")
+	body = page("/specs/" + idStr(other.ID))
+	assert.Contains(t, body, "No changes reference this spec.")
+	assert.Contains(t, body, "No epic")
+
+	// Without a change store the epic and spec pages still render.
+	h = newHandler(testAuthConfig, nil, nil, s.projects, nil, s.specs, s.epics, nil, nil)
+	rec := get(t, h, "/epics/"+idStr(epic.ID))
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Contains(t, rec.Body.String(), "No changes reference this epic.")
+
+	// An epic without specs says so.
+	lone, err := s.epics.add(ctx, 1, "payments", "Lone", "e")
+	require.NoError(t, err)
+	assert.Contains(t, page("/epics/"+idStr(lone.ID)), "No specs belong to this epic.")
+}
+
 func TestDetailPagesWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, k := range pageKinds {
 		rec := get(t, h, "/"+k.path+"/1")
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, k.name)
@@ -143,7 +210,7 @@ func TestProjectPicker(t *testing.T) {
 	projects := newFakeProjects(logins, "web", "payments")
 	_, err := projects.update(context.Background(), 1, "web", projectChanges{Description: ptr("The <web> site")})
 	require.NoError(t, err)
-	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil, nil, nil)
 	payments := `<a class="dropdown-item" href="/select-project?name=payments&amp;next=tasks.html">payments</a>`
 	web := `href="/select-project?name=web&amp;next=tasks.html" title="The &lt;web&gt; site">web</a>`
 
@@ -168,18 +235,18 @@ func TestProjectPicker(t *testing.T) {
 
 func TestPickerWithoutProjects(t *testing.T) {
 	for _, projects := range []projectStore{nil, newFakeProjects(nil)} {
-		h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, &fakeEpicStore{projects: newFakeProjects(nil)}, nil)
+		h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, &fakeEpicStore{projects: newFakeProjects(nil)}, nil, nil)
 		body := get(t, h, "/epics.html").Body.String()
 		assert.Contains(t, body, `aria-expanded="false">No projects</button>`)
 		assert.Contains(t, body, "Create one with <code>sequencer project create</code>")
 	}
-	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil, nil, nil)
 	body := get(t, h, "/decisions.html").Body.String()
 	assert.Contains(t, body, "No projects yet. Create one with: sequencer project create NAME")
 }
 
 func TestSelectProject(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 	for target, want := range map[string]string{
 		"/select-project?name=web&next=epics.html":          "/epics.html",
 		"/select-project?name=web":                          "/",
@@ -208,7 +275,7 @@ func TestOverviewProject(t *testing.T) {
 	require.NoError(t, err)
 	_, err = projects.add(ctx, 1, project{Name: "web", Website: "javascript:alert(1)"})
 	require.NoError(t, err)
-	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, nil, nil, nil)
 
 	body := get(t, h, "/").Body.String()
 	assert.NotContains(t, body, "{{")
@@ -224,6 +291,6 @@ func TestOverviewProject(t *testing.T) {
 	assert.Contains(t, body, `<dd class="col-sm-8">—</dd>`, "no repo")
 	assert.NotContains(t, body, `href="javascript:`)
 
-	body = get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/").Body.String()
+	body = get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/").Body.String()
 	assert.Contains(t, body, "No projects yet. Create one with <code>sequencer project create</code>.")
 }

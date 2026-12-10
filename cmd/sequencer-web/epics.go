@@ -344,8 +344,9 @@ func epicsSection(r *http.Request, epics epicStore, data *pageData) {
 }
 
 // registerEpicPages adds the page showing one epic, /epics/{id}.
+// It lists the epic's specs and changes when specs and changes are not nil.
 // page returns the data every page gets; execute renders a template.
-func registerEpicPages(mux *http.ServeMux, epics epicStore,
+func registerEpicPages(mux *http.ServeMux, epics epicStore, specs specStore, changes changeStore,
 	page func(r *http.Request, name string) pageData, execute func(http.ResponseWriter, string, pageData),
 ) {
 	mux.HandleFunc("GET /epics/{id}", func(w http.ResponseWriter, r *http.Request) {
@@ -359,6 +360,13 @@ func registerEpicPages(mux *http.ServeMux, epics epicStore,
 			return
 		}
 		d, err := epics.get(r.Context(), id)
+		var linked, linkedSpecs []docRef
+		if err == nil && specs != nil {
+			linkedSpecs, err = specs.forEpic(r.Context(), id)
+		}
+		if err == nil && changes != nil {
+			linked, err = changes.forEpic(r.Context(), id)
+		}
 		switch {
 		case errors.Is(err, errEpicNotFound):
 			http.NotFound(w, r)
@@ -369,6 +377,8 @@ func registerEpicPages(mux *http.ServeMux, epics epicStore,
 			// The list page's name keeps "Epics" highlighted in the sidebar.
 			data := page(r, "epics.html")
 			data.Epic = &d
+			data.LinkedChanges = linked
+			data.LinkedSpecs = linkedSpecs
 			data.Content = renderMarkdown(d.Content)
 			execute(w, "epic.tmpl", data)
 		}

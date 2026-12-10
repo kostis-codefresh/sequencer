@@ -13,11 +13,11 @@ import (
 )
 
 // event is one entry of a project's history, shown on the Pulse page: Author
-// created, updated or deleted (Action) a project, decision, spec or epic
+// created, updated or deleted (Action) a project, decision, spec, epic or change
 // (Kind). The stores record events as they change their tables.
 type event struct {
 	ID     int64
-	Kind   string // "project", "decision", "spec" or "epic"
+	Kind   string // "project", "decision", "spec", "epic" or "change"
 	Action string // "created", "updated" or "deleted"
 	ItemID int64
 	// Title is the item's title, or the project's name, when the event happened.
@@ -64,6 +64,7 @@ func (s pgEventStore) list(ctx context.Context, project string) ([]event, error)
 				WHEN 'decision' THEN EXISTS (SELECT 1 FROM decisions WHERE id = e.item_id)
 				WHEN 'spec' THEN EXISTS (SELECT 1 FROM specs WHERE id = e.item_id)
 				WHEN 'epic' THEN EXISTS (SELECT 1 FROM epics WHERE id = e.item_id)
+				WHEN 'change' THEN EXISTS (SELECT 1 FROM changes WHERE id = e.item_id)
 				ELSE p.active
 			END
 		FROM events e JOIN users u ON u.id = e.user_id JOIN projects p ON p.id = e.project_id

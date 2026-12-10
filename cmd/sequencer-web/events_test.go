@@ -30,6 +30,7 @@ func TestEventHref(t *testing.T) {
 		{event{Kind: "spec", Action: "created", ItemID: 7, Live: true}, "specs/7"},
 		{event{Kind: "decision", Action: "updated", ItemID: 3, Live: true}, "decisions/3"},
 		{event{Kind: "epic", Action: "created", ItemID: 4, Live: true}, "epics/4"},
+		{event{Kind: "change", Action: "updated", ItemID: 5, Live: true}, "changes/5"},
 		{event{Kind: "spec", Action: "created", ItemID: 7}, ""},
 		{event{Kind: "spec", Action: "deleted", ItemID: 7, Live: true}, ""},
 		{event{Kind: "project", Action: "updated", Project: "pay ments", Live: true}, "/select-project?name=pay+ments&next=index.html"},
@@ -46,7 +47,7 @@ func TestPulsePage(t *testing.T) {
 		{ID: 3, Kind: "spec", Action: "updated", ItemID: 7, Title: "Use <Go>", Project: "payments", Author: "alice", CreatedAt: at, Live: true},
 		{ID: 1, Kind: "project", Action: "created", ItemID: 1, Title: "payments", Project: "payments", Author: "alice", CreatedAt: at, Live: true},
 	}}}
-	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil, "payments", "web"), nil, nil, nil, events)
+	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil, "payments", "web"), nil, nil, nil, nil, events)
 
 	rec := get(t, h, "/pulse.html")
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -69,13 +70,13 @@ func TestPulsePage(t *testing.T) {
 }
 
 func TestPulsePageErrors(t *testing.T) {
-	body := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/pulse.html").Body.String()
+	body := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/pulse.html").Body.String()
 	assert.Contains(t, body, "Pulse needs a database (DATABASE_URL is not set).")
 
-	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), nil, nil, nil, fakeEventStore{})
+	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), nil, nil, nil, nil, fakeEventStore{})
 	assert.Contains(t, get(t, h, "/pulse.html").Body.String(), "No projects yet.")
 
-	h = newHandler(testAuthConfig, nil, nil, newFakeProjects(nil, "payments"), nil, nil, nil, fakeEventStore{err: errors.New("boom")})
+	h = newHandler(testAuthConfig, nil, nil, newFakeProjects(nil, "payments"), nil, nil, nil, nil, fakeEventStore{err: errors.New("boom")})
 	body = get(t, h, "/pulse.html").Body.String()
 	assert.Contains(t, body, "Could not load the project&#39;s activity, try again.")
 	assert.NotContains(t, body, "boom")

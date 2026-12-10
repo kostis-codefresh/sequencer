@@ -20,6 +20,7 @@ type specDoc struct {
 	Content   string    `json:"content"`
 	Author    string    `json:"author"`
 	CreatedAt time.Time `json:"created_at"`
+	Epic      *docRef   `json:"epic"`
 }
 
 func newSpecCmd(opts *options) *cobra.Command {
@@ -80,8 +81,12 @@ func newSpecGetCmd(opts *options) *cobra.Command {
 			if err := newAPIClient(opts).do(http.MethodGet, "/api/specs/"+id, nil, &d); err != nil {
 				return err
 			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nProject: %s\nAuthor:  %s\nCreated: %s\n\n%s\n",
-				d.Title, d.Project, d.Author, d.CreatedAt.Local().Format(time.DateTime), d.Content)
+			epic := "-"
+			if d.Epic != nil {
+				epic = d.Epic.String()
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Title:   %s\nProject: %s\nAuthor:  %s\nCreated: %s\nEpic:    %s\n\n%s\n",
+				d.Title, d.Project, d.Author, d.CreatedAt.Local().Format(time.DateTime), epic, d.Content)
 			return err
 		},
 	}
@@ -89,8 +94,9 @@ func newSpecGetCmd(opts *options) *cobra.Command {
 
 func newSpecCreateCmd(opts *options) *cobra.Command {
 	var project, title, file string
+	var epic int64
 	cmd := &cobra.Command{
-		Use:   "create --project NAME --title TITLE [-f FILE]",
+		Use:   "create --project NAME --title TITLE [-f FILE] [--epic ID]",
 		Short: "Create a spec from a markdown file, or from stdin",
 		Example: `  sequencer spec create --project payments --title "Use Postgres" -f spec-001.md
   cat spec-001.md | sequencer spec create --project payments --title "Use Postgres"`,
@@ -107,7 +113,10 @@ func newSpecCreateCmd(opts *options) *cobra.Command {
 				return err
 			}
 			var d specDoc
-			body := map[string]string{"project": project, "title": title, "content": content}
+			body := map[string]any{"project": project, "title": title, "content": content}
+			if epic != 0 {
+				body["epic_id"] = epic
+			}
 			if err := newAPIClient(opts).do(http.MethodPost, "/api/specs", body, &d); err != nil {
 				return err
 			}
@@ -118,15 +127,18 @@ func newSpecCreateCmd(opts *options) *cobra.Command {
 	cmd.Flags().StringVar(&project, "project", os.Getenv("SEQUENCER_PROJECT"), "project of the spec (required; env SEQUENCER_PROJECT)")
 	cmd.Flags().StringVar(&title, "title", "", "title of the spec (required)")
 	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the spec's content; "-" or omitted reads stdin`)
+	cmd.Flags().Int64Var(&epic, "epic", 0, "ID of the epic the spec belongs to, in the same project")
 	_ = cmd.MarkFlagRequired("title")
 	return cmd
 }
 
 func newSpecUpdateCmd(opts *options) *cobra.Command {
 	var title, file string
+	var epic int64
+	var noEpic bool
 	cmd := &cobra.Command{
-		Use:   "update <id> [--title TITLE] [-f FILE]",
-		Short: "Change the title or content of a spec you created; only the flags given change",
+		Use:   "update <id> [--title TITLE] [-f FILE] [--epic ID | --no-epic]",
+		Short: "Change the title, content or epic of a spec you created; only the flags given change",
 		Example: `  sequencer spec update 7 --title "Use Postgres 17"
   sequencer spec update 7 -f spec-007.md
   cat spec-007.md | sequencer spec update 7 -f -`,
@@ -139,9 +151,15 @@ func newSpecUpdateCmd(opts *options) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			body := map[string]string{}
+			body := map[string]any{}
 			if cmd.Flags().Changed("title") {
 				body["title"] = title
+			}
+			switch {
+			case cmd.Flags().Changed("epic"):
+				body["epic_id"] = epic
+			case noEpic:
+				body["epic_id"] = 0
 			}
 			// Unlike create, stdin is read only with "-f -", so a title
 			// change never waits for input.
@@ -153,7 +171,7 @@ func newSpecUpdateCmd(opts *options) *cobra.Command {
 				body["content"] = content
 			}
 			if len(body) == 0 {
-				return fmt.Errorf("nothing to change: give --title or -f")
+				return fmt.Errorf("nothing to change: give --title, -f, --epic or --no-epic")
 			}
 			var d specDoc
 			if err := newAPIClient(opts).do(http.MethodPatch, "/api/specs/"+id, body, &d); err != nil {
@@ -165,6 +183,9 @@ func newSpecUpdateCmd(opts *options) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&title, "title", "", "new title of the spec")
 	cmd.Flags().StringVarP(&file, "filename", "f", "", `markdown file with the spec's new content; "-" reads stdin`)
+	cmd.Flags().Int64Var(&epic, "epic", 0, "ID of the epic the spec now belongs to, in the same project")
+	cmd.Flags().BoolVar(&noEpic, "no-epic", false, "unlink the spec from its epic")
+	cmd.MarkFlagsMutuallyExclusive("epic", "no-epic")
 	return cmd
 }
 

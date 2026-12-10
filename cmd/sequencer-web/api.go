@@ -53,7 +53,7 @@ func requireAPIKey(keys keyStore, next http.Handler) http.Handler {
 	})
 }
 
-func newAPIHandler(tasks *taskStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore) http.Handler {
+func newAPIHandler(tasks *taskStore, projects projectStore, decisions decisionStore, specs specStore, epics epicStore, changes changeStore) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /api/tasks", func(w http.ResponseWriter, _ *http.Request) {
@@ -162,6 +162,7 @@ func newAPIHandler(tasks *taskStore, projects projectStore, decisions decisionSt
 	addProjectAPIRoutes(mux, projects)
 	addSpecAPIRoutes(mux, specs)
 	addEpicAPIRoutes(mux, epics)
+	addChangeAPIRoutes(mux, changes)
 	return mux
 }
 

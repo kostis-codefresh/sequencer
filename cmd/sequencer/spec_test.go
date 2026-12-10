@@ -142,11 +142,42 @@ func TestSpecUpdateErrors(t *testing.T) {
 	_, err := run(t, "", "spec", "update", "7", "--title", "t", "--server", s.URL)
 	require.ErrorIs(t, err, errNoAPIKey)
 	_, err = run(t, "", "spec", "update", "7", "--server", s.URL, "--api-key", "k")
-	require.EqualError(t, err, "nothing to change: give --title or -f")
+	require.EqualError(t, err, "nothing to change: give --title, -f, --epic or --no-epic")
 	_, err = run(t, "", "spec", "update", "x", "--title", "t", "--server", s.URL, "--api-key", "k")
 	require.EqualError(t, err, `invalid spec ID "x": must be a positive number`)
 	assert.Empty(t, s.method, "no request should be sent")
 
 	_, err = run(t, "", "spec", "update", "7", "--title", "t", "--server", s.URL, "--api-key", "k")
 	require.EqualError(t, err, "server: only the creator can change or delete a spec (HTTP 403)")
+}
+
+func TestSpecEpic(t *testing.T) {
+	s := newStubServer(t, http.StatusOK, `{"id":7,"title":"t","content":"c","epic":{"id":3,"title":"Resilience"}}`)
+	out, err := run(t, "", "spec", "get", "7", "--server", s.URL)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Epic:    #3 Resilience\n")
+	out, err = run(t, "", "spec", "get", "7", "--server", newStubServer(t, http.StatusOK, aSpec).URL)
+	require.NoError(t, err)
+	assert.Contains(t, out, "Epic:    -\n")
+
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"create":    {[]string{"create", "--project", "payments", "--title", "t", "--epic", "3"}, `{"project":"payments","title":"t","content":"c","epic_id":3}`},
+		"relink":    {[]string{"update", "7", "--epic", "4"}, `{"epic_id":4}`},
+		"unlink":    {[]string{"update", "7", "--no-epic"}, `{"epic_id":0}`},
+		"title too": {[]string{"update", "7", "--title", "New", "--epic", "4"}, `{"title":"New","epic_id":4}`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newStubServer(t, http.StatusOK, aSpec)
+			args := append(append([]string{"spec"}, tc.args...), "--server", s.URL, "--api-key", "k")
+			_, err := run(t, "c", args...)
+			require.NoError(t, err)
+			assert.JSONEq(t, tc.want, s.body)
+		})
+	}
+
+	_, err = run(t, "", "spec", "update", "7", "--epic", "3", "--no-epic", "--server", s.URL, "--api-key", "k")
+	require.ErrorContains(t, err, "none of the others can be")
 }

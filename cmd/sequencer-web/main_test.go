@@ -206,7 +206,7 @@ func TestHealth(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := get(t, newHandler(tc.cfg, nil, nil, nil, nil, nil, nil, nil), "/health")
+			rec := get(t, newHandler(tc.cfg, nil, nil, nil, nil, nil, nil, nil, nil), "/health")
 			require.Equal(t, http.StatusOK, rec.Code)
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tc.want, rec.Body.String())
@@ -216,7 +216,7 @@ func TestHealth(t *testing.T) {
 
 func TestLivez(t *testing.T) {
 	// Up even without a database.
-	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil), "/livez")
+	rec := get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/livez")
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 	assert.JSONEq(t, `{"status":"up"}`, rec.Body.String())
@@ -239,7 +239,7 @@ func TestReadyz(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			rec := get(t, newHandler(testAuthConfig, tc.db, nil, nil, nil, nil, nil, nil), "/readyz")
+			rec := get(t, newHandler(testAuthConfig, tc.db, nil, nil, nil, nil, nil, nil, nil), "/readyz")
 			require.Equal(t, tc.wantCode, rec.Code)
 			assert.Equal(t, "application/json", rec.Header().Get("Content-Type"))
 			assert.JSONEq(t, tc.want, rec.Body.String())

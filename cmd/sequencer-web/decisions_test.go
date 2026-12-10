@@ -114,7 +114,7 @@ func decisionsApp(t *testing.T) (h http.Handler, aliceKey, bobKey string) {
 	logins := map[int64]string{1: "alice", 2: "bob"}
 	projects := newFakeProjects(logins, "payments", "argo")
 	decisions := &fakeDecisionStore{logins: logins, projects: projects}
-	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, decisions, nil, nil, nil)
+	h = newHandler(testAuthConfig, nil, &fakeKeyStore{}, projects, decisions, nil, nil, nil, nil)
 	aliceKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 1, "alice", "token-a")), "ci")
 	bobKey = newKey(t, withCookie(h, sessionCookie(t, testAuthConfig, 2, "bob", "token-b")), "ci")
 	return h, aliceKey, bobKey
@@ -258,7 +258,7 @@ func TestUpdateDecision(t *testing.T) {
 }
 
 func TestDecisionsWithoutDatabase(t *testing.T) {
-	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil)
+	h := newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil)
 	for _, path := range []string{"/api/decisions", "/api/decisions/1"} {
 		rec := get(t, h, path)
 		assert.Equal(t, http.StatusServiceUnavailable, rec.Code, path)

@@ -42,6 +42,23 @@
             <div class="text-muted small">#{{.Spec.ID}} · {{.Spec.Project}} · {{.Spec.Author}} · {{.Spec.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</div>
         </div>
 
+        <div class="row g-3 mb-3">
+            <div class="col-md-6">
+                <div class="card gcp-card links-card p-3 h-100">
+                    <h6>Epic</h6>
+                    {{with .Spec.Epic}}<a href="epics/{{.ID}}">#{{.ID}} {{.Title}}</a>{{else}}<span class="text-muted small">No epic</span>{{end}}
+                </div>
+            </div>
+            <div class="col-md-6">
+                <div class="card gcp-card links-card p-3 h-100">
+                    <h6>Changes</h6>
+                    {{with .LinkedChanges}}<ul class="list-unstyled mb-0">
+                        {{range .}}<li><a href="changes/{{.ID}}">#{{.ID}} {{.Title}}</a></li>{{end}}
+                    </ul>{{else}}<span class="text-muted small">No changes reference this spec.</span>{{end}}
+                </div>
+            </div>
+        </div>
+
         <div class="card gcp-card p-4">
             <div class="markdown-body">{{.Content}}</div>
         </div>
