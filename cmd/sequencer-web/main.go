@@ -52,6 +52,9 @@ type pageData struct {
 	// and LinkedSpecs the specs of the epic shown.
 	LinkedChanges []docRef
 	LinkedSpecs   []docRef
+	// The overview's APIs & Services box: databaseStatus's answer and GitHub's status.
+	Database string
+	GitHub   githubStatus
 }
 
 // link turns a project's free-text repo or website into an href: a value
@@ -82,6 +85,22 @@ type probeStatus struct {
 	Database string `json:"database,omitempty"`
 }
 
+// databaseStatus pings db with a 2s timeout and returns "up", "down" or
+// "not configured". The error goes to the log, not to the caller, so it
+// cannot leak host names into a public response.
+func databaseStatus(ctx context.Context, db pinger) string {
+	if db == nil {
+		return "not configured"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := db.Ping(ctx); err != nil {
+		log.Printf("database ping: %v", err)
+		return "down"
+	}
+	return "up"
+}
+
 func writeProbe(w http.ResponseWriter, code int, body probeStatus) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -99,6 +118,7 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 	tmpl := template.Must(template.New("").Funcs(template.FuncMap{"link": link}).ParseFS(ui.Embedded, "*.html", "*.tmpl"))
 	static := http.FileServerFS(ui.Embedded)
 	tasks := newTaskStore()
+	github := &githubStatusChecker{}
 
 	execute := func(w http.ResponseWriter, name string, data pageData) {
 		if err := tmpl.ExecuteTemplate(w, name, data); err != nil {
@@ -220,21 +240,21 @@ func newHandler(cfg authConfig, db pinger, keys keyStore, projects projectStore,
 	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
 		writeProbe(w, http.StatusOK, probeStatus{Status: "up"})
 	})
-	// Readiness: up only when the database answers. The error goes to the
-	// log, not the public response, so it cannot leak host names.
+	// Readiness: up only when the database answers.
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		if db == nil {
-			writeProbe(w, http.StatusServiceUnavailable, probeStatus{Status: "down", Database: "not configured"})
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
-		defer cancel()
-		if err := db.Ping(ctx); err != nil {
-			log.Printf("readiness: database ping: %v", err)
-			writeProbe(w, http.StatusServiceUnavailable, probeStatus{Status: "down", Database: "down"})
+		status := databaseStatus(r.Context(), db)
+		if status != "up" {
+			writeProbe(w, http.StatusServiceUnavailable, probeStatus{Status: "down", Database: status})
 			return
 		}
 		writeProbe(w, http.StatusOK, probeStatus{Status: "up", Database: "up"})
+	})
+	// The overview's APIs & Services box, which htmx loads and refreshes.
+	mux.HandleFunc("GET /services", func(w http.ResponseWriter, r *http.Request) {
+		execute(w, "services-section", pageData{
+			Database: databaseStatus(r.Context(), db),
+			GitHub:   github.get(r.Context()),
+		})
 	})
 	mux.HandleFunc("GET /debug", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
