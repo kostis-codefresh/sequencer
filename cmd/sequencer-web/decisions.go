@@ -213,7 +213,7 @@ func decisionsSection(r *http.Request, decisions decisionStore, data *pageData) 
 		data.Error = "Decisions need a database (DATABASE_URL is not set)."
 		return
 	case data.Project == nil:
-		data.Error = noProjects
+		data.Error = data.whyNoProject()
 		return
 	}
 	list, err := decisions.list(r.Context(), data.Project.Name)

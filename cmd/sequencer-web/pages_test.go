@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -234,14 +235,12 @@ func TestProjectPicker(t *testing.T) {
 }
 
 func TestPickerWithoutProjects(t *testing.T) {
-	for _, projects := range []projectStore{nil, newFakeProjects(nil)} {
-		h := newHandler(testAuthConfig, nil, nil, projects, nil, nil, &fakeEpicStore{projects: newFakeProjects(nil)}, nil, nil)
-		body := get(t, h, "/epics.html").Body.String()
-		assert.Contains(t, body, `aria-expanded="false">No projects</button>`)
-		assert.Contains(t, body, "Create one with <code>sequencer project create</code>")
-	}
-	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil, nil, nil)
-	body := get(t, h, "/decisions.html").Body.String()
+	h := newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), nil, nil, &fakeEpicStore{projects: newFakeProjects(nil)}, nil, nil)
+	body := get(t, h, "/epics.html").Body.String()
+	assert.Contains(t, body, `aria-expanded="false">No projects</button>`)
+	assert.Contains(t, body, "Create one with <code>sequencer project create</code>")
+	h = newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil, nil, nil)
+	body = get(t, h, "/decisions.html").Body.String()
 	assert.Contains(t, body, "No projects yet. Create one with: sequencer project create NAME")
 }
 
@@ -291,6 +290,37 @@ func TestOverviewProject(t *testing.T) {
 	assert.Contains(t, body, `<dd class="col-sm-8">—</dd>`, "no repo")
 	assert.NotContains(t, body, `href="javascript:`)
 
-	body = get(t, newHandler(testAuthConfig, nil, nil, nil, nil, nil, nil, nil, nil), "/").Body.String()
+	body = get(t, newHandler(testAuthConfig, nil, nil, newFakeProjects(nil), nil, nil, nil, nil, nil), "/").Body.String()
 	assert.Contains(t, body, "No projects yet. Create one with <code>sequencer project create</code>.")
+}
+
+// failingProjects is a project store whose database is down.
+type failingProjects struct{ projectStore }
+
+func (failingProjects) list(context.Context) ([]project, error) {
+	return nil, errors.New("connection refused")
+}
+
+// Without projects because the database is unset or down, no page may say
+// that none exist and suggest creating one.
+func TestProjectsUnavailable(t *testing.T) {
+	testCases := []struct {
+		name     string
+		projects projectStore
+		want     string
+	}{
+		{"no database", nil, "Projects need a database (DATABASE_URL is not set)."},
+		{"database down", failingProjects{}, "Could not load projects: the database is unavailable."},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHandler(testAuthConfig, nil, nil, tc.projects, &fakeDecisionStore{projects: newFakeProjects(nil)}, nil, nil, nil, nil)
+			for _, path := range []string{"/", "/decisions.html"} {
+				body := get(t, h, path).Body.String()
+				assert.Contains(t, body, `aria-expanded="false">Projects unavailable</button>`, path)
+				assert.Contains(t, body, tc.want, path)
+				assert.NotContains(t, body, "sequencer project create", path)
+			}
+		})
+	}
 }

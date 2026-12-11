@@ -31,13 +31,17 @@
      to the current page (.Page, a list page on detail pages). */}}
 {{define "project-picker"}}
             <div class="dropdown">
-                <button class="project-picker dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">{{if .Project}}{{.Project.Name}}{{else}}No projects{{end}}</button>
+                <button class="project-picker dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false">{{if .Project}}{{.Project.Name}}{{else if .ProjectsError}}Projects unavailable{{else}}No projects{{end}}</button>
                 <ul class="dropdown-menu project-menu">
                     <li><h6 class="dropdown-header">Projects</h6></li>
                     {{- range .Projects}}
                     <li><a class="dropdown-item{{if and $.Project (eq .Name $.Project.Name)}} active{{end}}"{{if and $.Project (eq .Name $.Project.Name)}} aria-current="true"{{end}} href="/select-project?name={{.Name}}&amp;next={{$.Page}}"{{with .Description}} title="{{.}}"{{end}}>{{.Name}}</a></li>
                     {{- else}}
+                    {{- if .ProjectsError}}
+                    <li><span class="dropdown-item-text text-danger small">{{.ProjectsError}}</span></li>
+                    {{- else}}
                     <li><span class="dropdown-item-text text-muted small">Create one with <code>sequencer project create</code></span></li>
+                    {{- end}}
                     {{- end}}
                 </ul>
             </div>

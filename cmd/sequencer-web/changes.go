@@ -508,7 +508,7 @@ func changesSection(r *http.Request, changes changeStore, data *pageData) {
 		data.Error = "Changes need a database (DATABASE_URL is not set)."
 		return
 	case data.Project == nil:
-		data.Error = noProjects
+		data.Error = data.whyNoProject()
 		return
 	}
 	list, err := changes.list(r.Context(), data.Project.Name)

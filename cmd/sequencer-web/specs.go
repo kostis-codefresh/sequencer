@@ -381,7 +381,7 @@ func specsSection(r *http.Request, specs specStore, data *pageData) {
 		data.Error = "Specs need a database (DATABASE_URL is not set)."
 		return
 	case data.Project == nil:
-		data.Error = noProjects
+		data.Error = data.whyNoProject()
 		return
 	}
 	list, err := specs.list(r.Context(), data.Project.Name)

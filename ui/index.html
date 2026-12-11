@@ -58,9 +58,11 @@
                         <dt class="col-sm-4">Created</dt>
                         <dd class="col-sm-8">{{.CreatedAt.Format "02 Jan 2006 15:04 MST"}}</dd>
                     </dl>
+                    {{else}}{{if .ProjectsError}}
+                    <p class="text-danger small mb-0">{{.ProjectsError}}</p>
                     {{else}}
                     <p class="text-muted small mb-0">No projects yet. Create one with <code>sequencer project create</code>.</p>
-                    {{end}}
+                    {{end}}{{end}}
                 </div>
             </div>
             <div class="col-md-6">

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -328,17 +329,25 @@ func errUnknownProject(name string) error {
 // noProjects is what the list pages show when no project exists yet.
 const noProjects = "No projects yet. Create one with: sequencer project create NAME"
 
+// whyNoProject says why a page has no selected project: projects could not
+// be loaded, or none exist.
+func (d *pageData) whyNoProject() string {
+	return cmp.Or(d.ProjectsError, noProjects)
+}
+
 const selectedProjectCookie = "sequencer-project"
 
 // projectsSection fills data with the active projects, for the navbar
 // picker, and with the selected one: the cookie's, else the first.
 func projectsSection(r *http.Request, projects projectStore, data *pageData) {
 	if projects == nil {
+		data.ProjectsError = "Projects need a database (DATABASE_URL is not set)."
 		return
 	}
 	list, err := projects.list(r.Context())
 	if err != nil {
 		log.Printf("listing projects: %v", err)
+		data.ProjectsError = "Could not load projects: the database is unavailable."
 		return
 	}
 	data.Projects = list

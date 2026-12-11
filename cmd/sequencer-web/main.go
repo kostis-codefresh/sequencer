@@ -35,6 +35,9 @@ type pageData struct {
 	// (nil without projects), whose items the list pages show.
 	Projects []project
 	Project  *project
+	// ProjectsError says why Projects could not be loaded, so an empty list
+	// with a database down is not shown as "no projects yet".
+	ProjectsError string
 	// The list pages' items.
 	Decisions []decision
 	Specs     []spec

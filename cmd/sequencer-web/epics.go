@@ -331,7 +331,7 @@ func epicsSection(r *http.Request, epics epicStore, data *pageData) {
 		data.Error = "Epics need a database (DATABASE_URL is not set)."
 		return
 	case data.Project == nil:
-		data.Error = noProjects
+		data.Error = data.whyNoProject()
 		return
 	}
 	list, err := epics.list(r.Context(), data.Project.Name)

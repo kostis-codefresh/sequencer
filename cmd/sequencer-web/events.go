@@ -86,7 +86,7 @@ func eventsSection(r *http.Request, events eventStore, data *pageData) {
 		data.Error = "Pulse needs a database (DATABASE_URL is not set)."
 		return
 	case data.Project == nil:
-		data.Error = noProjects
+		data.Error = data.whyNoProject()
 		return
 	}
 	list, err := events.list(r.Context(), data.Project.Name)
